@@ -263,7 +263,16 @@
   function rotOf(p) { return num(p.rotation_deg) || 0; }
   function wallYaw(g) { return Math.atan2(g.N[0], -g.N[1]) * 180 / Math.PI; }
   function applyRes(p, res) { p.offset_m = res.t; p.offset2_m = res.t2; p.offset3_m = res.t3 != null ? res.t3 : null; }
-  function yawOf(p) { var g = rigGeo(rigById(p.rig_position_id)); return (g.kind === 'wall' ? wallYaw(g) : 0) + rotOf(p); }
+  // a fixture on a level truss/pipe lines up with it (front facing out towards the audience / the room)
+  function isLevelLine(g) { return g.kind === 'line' && Math.abs(g.dir[2]) < 0.3; }
+  function lineYaw(g) {
+    if (!isLevelLine(g)) return 0;
+    var th = Math.atan2(g.dir[1], g.dir[0]), fx = Math.sin(th), fy = -Math.cos(th);
+    if (fy > 0.01 || (Math.abs(fy) <= 0.01 && fx * (0 - g.A[0]) < 0)) th += Math.PI;
+    return normDeg(th * 180 / Math.PI);
+  }
+  function yawOf(p) { var g = rigGeo(rigById(p.rig_position_id)); return (g.kind === 'wall' ? wallYaw(g) : lineYaw(g)) + rotOf(p); }
+  function isPanel(p) { return ftype(p.fixture_type_id).category === 'led_panel'; }
   function spin(w, d, deg) { var a = deg * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)); return { w: c * w + s * d, d: s * w + c * d }; }
   function local(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, rotOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }   // in the plane's own frame
   function foot(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, yawOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }     // world x/y extents
@@ -297,6 +306,7 @@
     return true;
   }
   function extentAlong(p, g) {
+    if (isLevelLine(g)) return local(p).w;
     var d = foot(p);
     return Math.abs(g.dir[0]) * d.w + Math.abs(g.dir[1]) * d.d + Math.abs(g.dir[2]) * d.h;
   }
@@ -310,7 +320,10 @@
     var vertical = Math.abs(g.dir[2]) > 0.9 && g.kind === 'line';
     var hang = vertical && p.hang !== 'floor' ? 'side' : p.hang;
     if (hang === 'over') c[2] += TRUSS_HALF + d.h / 2;
-    else if (hang === 'side') c[1] -= TRUSS_HALF + d.d / 2;
+    else if (hang === 'side') {
+      if (vertical) c[1] -= TRUSS_HALF + d.d / 2;
+      else { var ya = yawOf(p) * Math.PI / 180, off = TRUSS_HALF + local(p).d / 2; c[0] += Math.sin(ya) * off; c[1] -= Math.cos(ya) * off; }
+    }
     else c[2] -= TRUSS_HALF + d.h / 2;
     return c;
   }
@@ -720,13 +733,34 @@
     var others = S.placements.filter(function (o) { return o.id !== p.id && o.rig_position_id === rg.id; });
     var step = fine ? 0.01 : GRID, snap = function (v) { return Math.round(v / step) * step; };
     if (g.kind === 'point') return { t: 0, t2: null };
-    if (g.kind === 'free') return { t: r2(snap(want.t)), t2: r2(snap(want.t2 || 0)), t3: r2(Math.max(0, snap(want.t3 || 0))) };
+    if (g.kind === 'free') {
+      var W3 = [want.t, want.t2 || 0, want.t3 || 0];
+      if (isPanel(p)) {
+        var fp = foot(p), bestF = null;
+        others.forEach(function (o) {
+          if (!isPanel(o)) return; var oc = world(o), of = foot(o);
+          [[(fp.w + of.w) / 2, 0, 0], [-(fp.w + of.w) / 2, 0, 0], [0, (fp.d + of.d) / 2, 0], [0, -(fp.d + of.d) / 2, 0], [0, 0, (fp.h + of.h) / 2], [0, 0, -(fp.h + of.h) / 2]].forEach(function (dv) {
+            var cnd = [oc[0] + dv[0], oc[1] + dv[1], oc[2] + dv[2]], dist = Math.hypot(cnd[0] - W3[0], cnd[1] - W3[1], cnd[2] - W3[2]);
+            if (dist < 0.35 && (!bestF || dist < bestF.d)) bestF = { c: cnd, d: dist };
+          });
+        });
+        if (bestF) return { t: r2(bestF.c[0]), t2: r2(bestF.c[1]), t3: r2(Math.max(0, bestF.c[2])) };
+      }
+      return { t: r2(snap(W3[0])), t2: r2(snap(W3[1])), t3: r2(Math.max(0, snap(W3[2]))) };
+    }
     if (g.kind === 'line') {
       var e = extentAlong(p, g), lo = Math.min(e / 2, g.len / 2), hi = Math.max(g.len - e / 2, g.len / 2);
-      var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return Math.abs(t - num(o.offset_m)) >= (e + extentAlong(o, g)) / 2 + clr - 1e-6; }); };
+      var pan = isPanel(p), gapTo = function (o) { return (e + extentAlong(o, g)) / 2 + (pan && isPanel(o) ? 0 : clr); };
+      var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return Math.abs(t - num(o.offset_m)) >= gapTo(o) - 1e-6; }); };
+      if (pan) {   // panels: butt up against a neighbouring panel when anywhere near one
+        var butts = [];
+        others.forEach(function (o) { if (isPanel(o)) butts.push(num(o.offset_m) - gapTo(o), num(o.offset_m) + gapTo(o)); });
+        butts = butts.map(r2).filter(ok).filter(function (b) { return Math.abs(b - want.t) < Math.max(0.3, e * 0.6); }).sort(function (x, y) { return Math.abs(x - want.t) - Math.abs(y - want.t); });
+        if (butts.length) return { t: butts[0], t2: null };
+      }
       var t0 = Math.max(lo, Math.min(hi, snap(want.t)));
       var cands = [t0];
-      others.forEach(function (o) { var gap = (e + extentAlong(o, g)) / 2 + clr; cands.push(num(o.offset_m) - gap, num(o.offset_m) + gap); });
+      others.forEach(function (o) { var gap = gapTo(o); cands.push(num(o.offset_m) - gap, num(o.offset_m) + gap); });
       cands = cands.map(function (c) { return r2(c); }).filter(ok).sort(function (x, y) { return Math.abs(x - want.t) - Math.abs(y - want.t); });
       return cands.length ? { t: cands[0], t2: null } : null;
     }
@@ -765,7 +799,18 @@
       var under = [[x, y], [x - d.w / 2, y - d.d / 2], [x + d.w / 2, y - d.d / 2], [x - d.w / 2, y + d.d / 2], [x + d.w / 2, y + d.d / 2]].some(function (v) { return insideDeck(v[0], v[1]); });
       if (under) return null;
     } else if (!inPoly([x, y], g.poly)) return null;
-    var hit = others.some(function (o) { var od = foot(o); return Math.abs(x - num(o.offset_m)) < (d.w + od.w) / 2 + clr - 1e-6 && Math.abs(y - num(o.offset2_m)) < (d.d + od.d) / 2 + clr - 1e-6; });
+    var cl = function (o) { return isPanel(p) && isPanel(o) ? 0 : clr; };
+    if (isPanel(p)) {
+      var bestP = null;
+      others.forEach(function (o) {
+        if (!isPanel(o)) return; var od = foot(o), ox = num(o.offset_m), oy = num(o.offset2_m);
+        [[ox + (d.w + od.w) / 2, oy], [ox - (d.w + od.w) / 2, oy], [ox, oy + (d.d + od.d) / 2], [ox, oy - (d.d + od.d) / 2]].forEach(function (cnd) {
+          var dist = Math.hypot(cnd[0] - x, cnd[1] - y); if (dist < 0.3 && (!bestP || dist < bestP.d)) bestP = { c: cnd, d: dist };
+        });
+      });
+      if (bestP) { x = r2(bestP.c[0]); y = r2(bestP.c[1]); }
+    }
+    var hit = others.some(function (o) { var od = foot(o); return Math.abs(x - num(o.offset_m)) < (d.w + od.w) / 2 + cl(o) - 1e-6 && Math.abs(y - num(o.offset2_m)) < (d.d + od.d) / 2 + cl(o) - 1e-6; });
     return hit ? null : { t: r2(x), t2: r2(y) };
   }
 
@@ -1035,7 +1080,7 @@
       (posLbl[2] ? '<div><label>' + posLbl[2] + '</label><input id="i-t3" type="number" step="0.05" min="0" value="' + fmt(num(p.offset3_m) || 0) + '"' + ro + '></div>' : '') + '</div>' +
       (g.kind === 'free' ? '<p class="muted" style="font-size:12px">Floating in free space. Drag it near a truss, pole or the deck to snap it on.</p>' : '') +
       (g.kind === 'line' || g.kind === 'point' ? '<label>Mounting</label><select id="i-hang"' + ro + '>' + ['under', 'over', 'side'].map(function (h) { return '<option' + (h === p.hang ? ' selected' : '') + '>' + h + '</option>'; }).join('') + '</select>' : '') +
-      '<label>Rotation ° ' + (g.kind === 'wall' ? '<span class="muted">(0 = back on the wall)</span>' : '<span class="muted">(0 = facing the audience)</span>') + '</label>' +
+      '<label>Rotation ° ' + (g.kind === 'wall' ? '<span class="muted">(0 = back on the wall)</span>' : isLevelLine(g) ? '<span class="muted">(0 = lined up with the truss)</span>' : '<span class="muted">(0 = facing the audience)</span>') + '</label>' +
       '<div style="display:flex;gap:4px"><button type="button" id="i-rl" title="Turn 90° left"' + ro + '>⟲</button><input id="i-rot" type="number" step="15" value="' + rotOf(p) + '"' + ro + '><button type="button" id="i-rr" title="Turn 90° right"' + ro + '>⟳</button></div>' +
       '<div class="kv"><div><label>Pan °</label><input id="i-pan" type="number" step="5" value="' + (num(p.pan_deg) || 0) + '"' + ro + '></div><div><label>Tilt °</label><input id="i-tilt" type="number" step="5" value="' + (num(p.tilt_deg) || 0) + '"' + ro + '></div></div>' +
       '<div class="kv"><div><label>Universe</label><input id="i-uni" type="number" min="1" value="' + (p.universe || '') + '"' + ro + '></div><div><label>Address</label><input id="i-addr" type="number" min="1" max="512" value="' + (p.address || '') + '"' + ro + '></div></div>' +
