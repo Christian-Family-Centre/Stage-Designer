@@ -162,7 +162,7 @@
   <main>
     <aside class="left">
       <h2>Fixtures</h2>
-      <p id="hint" class="muted">Pick a fixture, then tap a truss, pole, point or the deck in any view. Drag to slide it along. Arrow keys nudge 5cm (Shift = 1cm).</p>
+      <p id="hint" class="muted">Pick a fixture, then tap a truss, pole, point, wall, the deck or the room floor in any view. Drag to slide it along — on the floor it snaps flush to a wall. Drag the red handle (top view) or press R to rotate. Arrow keys nudge 5cm (Shift = 1cm).</p>
       <div id="palette"></div>
     </aside>
     <section id="views">
@@ -175,7 +175,7 @@
         <button type="button" id="cb-break">New chain</button>
         <button type="button" class="primary" id="cb-done">Done</button>
       </div>
-      <div id="selbar" hidden><span class="nm" id="sb-name"></span><button type="button" id="sb-dup">Duplicate</button><button type="button" class="danger" id="sb-del">Remove</button><button type="button" id="sb-done" aria-label="Deselect">Done</button></div>
+      <div id="selbar" hidden><span class="nm" id="sb-name"></span><button type="button" id="sb-rl" title="Turn 90° left (R = 15°)" aria-label="Turn left">⟲</button><button type="button" id="sb-rr" title="Turn 90° right (Shift+R = 15°)" aria-label="Turn right">⟳</button><button type="button" id="sb-dup">Duplicate</button><button type="button" class="danger" id="sb-del">Remove</button><button type="button" id="sb-done" aria-label="Deselect">Done</button></div>
       <div class="view v-side" data-v="side"><span class="vt">Side · audience on the left</span><svg id="svg-side"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Towards stage left" title="Towards stage left">◀</button><button type="button" data-l="1" aria-label="Towards stage right" title="Towards stage right">▶</button><span id="ly-side">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button></div><div class="legend" id="lg-side"></div></div>
     </section>
     <aside class="right" id="inspector"></aside>
@@ -258,6 +258,17 @@
   function rigById(id) { return S.stage.rig_positions.find(function (r) { return r.id === id; }); }
   function stockById(id) { return stock.find(function (s) { return s.id === id; }); }
   function dims(ft) { return { w: num(ft.width_m) || DEFAULT_DIM, h: num(ft.height_m) || DEFAULT_DIM, d: num(ft.depth_m) || DEFAULT_DIM, known: ft.width_m != null }; }
+  // ---- rotation: rotation_deg is the fixture body's yaw seen from above. 0 = facing the audience.
+  // On a wall it is relative to the wall, so 0 = back flat on the wall, facing into the room.
+  function rotOf(p) { return num(p.rotation_deg) || 0; }
+  function wallYaw(g) { return Math.atan2(g.N[0], -g.N[1]) * 180 / Math.PI; }
+  function yawOf(p) { var g = rigGeo(rigById(p.rig_position_id)); return (g.kind === 'wall' ? wallYaw(g) : 0) + rotOf(p); }
+  function spin(w, d, deg) { var a = deg * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)); return { w: c * w + s * d, d: s * w + c * d }; }
+  function local(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, rotOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }   // in the plane's own frame
+  function foot(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, yawOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }     // world x/y extents
+  function normDeg(v) { return ((v % 360) + 540) % 360 - 180; }
+  function roomCentre() { var xs = S.stage.outline.map(function (p) { return p[0]; }), ys = S.stage.outline.map(function (p) { return p[1]; }); return [(Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2, (Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2]; }
+  function isRoomFloor(rg) { return rg.kind === 'floor' && num(rg.z1) < num(S.stage.deck_height_m) - 0.01; }
   function chCount(mode) { var m = String(mode || '').match(/(\d+)/); return m ? +m[1] : 1; }
   function shortName(ft) { return ft.model.replace(/\s*(RGBW|FW RGB|Deco|Active DMX)\b.*$/, ''); }
 
@@ -266,9 +277,11 @@
     var A = [num(r.x1), num(r.y1), num(r.z1)];
     var B = [num(r.x2) != null ? num(r.x2) : A[0], num(r.y2) != null ? num(r.y2) : A[1], num(r.z2) != null ? num(r.z2) : A[2]];
     if (r.kind === 'floor') return { kind: 'area', A: A, z: A[2], poly: r.area || S.stage.outline };
-    if (r.kind === 'led_wall') {
-      var hx = B[0] - A[0], hy = B[1] - A[1], W = Math.hypot(hx, hy);
-      return { kind: 'wall', A: A, H: [hx / (W || 1), hy / (W || 1)], W: W, Hgt: B[2] - A[2] };
+    if (r.kind === 'led_wall' || r.kind === 'wall') {
+      var hx = B[0] - A[0], hy = B[1] - A[1], W = Math.hypot(hx, hy), H = [hx / (W || 1), hy / (W || 1)];
+      var N = [H[1], -H[0]];   // LED wall: faces the audience
+      if (r.kind === 'wall') { var rc = roomCentre(), mx = A[0] + hx / 2, my = A[1] + hy / 2; if ((rc[0] - mx) * N[0] + (rc[1] - my) * N[1] < 0) N = [-N[0], -N[1]]; }
+      return { kind: 'wall', room: r.kind === 'wall', A: A, H: H, N: N, W: W, Hgt: B[2] - A[2] };
     }
     var v = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], len = Math.hypot(v[0], v[1], v[2]);
     return { kind: len < 1e-6 ? 'point' : 'line', A: A, B: B, len: len, dir: len ? [v[0] / len, v[1] / len, v[2] / len] : [1, 0, 0] };
@@ -280,14 +293,14 @@
     return true;
   }
   function extentAlong(p, g) {
-    var d = dims(ftype(p.fixture_type_id));
+    var d = foot(p);
     return Math.abs(g.dir[0]) * d.w + Math.abs(g.dir[1]) * d.d + Math.abs(g.dir[2]) * d.h;
   }
   // world centre of a placement
   function world(p) {
-    var r = rigById(p.rig_position_id), g = rigGeo(r), d = dims(ftype(p.fixture_type_id)), t = num(p.offset_m) || 0;
+    var r = rigById(p.rig_position_id), g = rigGeo(r), d = foot(p), t = num(p.offset_m) || 0;
     if (g.kind === 'area') return [t, num(p.offset2_m) || 0, g.z + d.h / 2];
-    if (g.kind === 'wall') return [g.A[0] + g.H[0] * t, g.A[1] + g.H[1] * t - d.d / 2, g.A[2] + (num(p.offset2_m) || d.h / 2)];
+    if (g.kind === 'wall') { var L = local(p); return [g.A[0] + g.H[0] * t + g.N[0] * L.d / 2, g.A[1] + g.H[1] * t + g.N[1] * L.d / 2, g.A[2] + (num(p.offset2_m) || L.h / 2)]; }
     var c = g.kind === 'point' ? g.A.slice() : [g.A[0] + g.dir[0] * t, g.A[1] + g.dir[1] * t, g.A[2] + g.dir[2] * t];
     var vertical = Math.abs(g.dir[2]) > 0.9 && g.kind === 'line';
     var hang = vertical && p.hang !== 'floor' ? 'side' : p.hang;
@@ -415,6 +428,7 @@
     S.stage.outline.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
     S.stage.rig_positions.forEach(function (r) {
       [['x1', xs], ['x2', xs], ['y1', ys], ['y2', ys], ['z1', zs], ['z2', zs]].forEach(function (k) { if (r[k[0]] != null) k[1].push(num(r[k[0]])); });
+      if (r.area) r.area.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
     });
     zs.push(num(S.stage.deck_height_m) + 0.5);
     function mm(a) { return [Math.min.apply(null, a), Math.max.apply(null, a)]; }
@@ -438,7 +452,7 @@
     var p = S.placements.find(function (x) { return x.id === S.sel; }), bar = $('selbar');
     bar.hidden = !p || CM.on; if (!p || CM.on) return;
     $('sb-name').textContent = p.label || ftype(p.fixture_type_id).model;
-    var ro = D.me.role === 'viewer'; $('sb-dup').hidden = ro; $('sb-del').hidden = ro;
+    var ro = D.me.role === 'viewer'; $('sb-dup').hidden = ro; $('sb-del').hidden = ro; $('sb-rl').hidden = ro; $('sb-rr').hidden = ro;
   }
 
   var ZV = { top: { k: 1, c: null }, front: { k: 1, c: null }, side: { k: 1, c: null } };
@@ -509,6 +523,10 @@
 
     // stage deck
     if (name === 'top') {
+      S.stage.rig_positions.forEach(function (rg) {
+        if (!isRoomFloor(rg) || !rg.area) return;
+        svg.appendChild(svgEl('polygon', { points: rg.area.map(function (p) { return P(p[0], p[1]); }).join(' '), fill: 'none', stroke: C('--muted'), 'stroke-width': 1, 'stroke-dasharray': '2 4', 'vector-effect': 'non-scaling-stroke' }));
+      });
       svg.appendChild(svgEl('polygon', { points: S.stage.outline.map(function (p) { return P(p[0], p[1]); }).join(' '), fill: C('--deck'), stroke: C('--muted'), 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke',
         'stroke-dasharray': (S.stage.placeholder_fields || []).indexOf('outline_shape') >= 0 ? '6 4' : '' }));
       svg.appendChild(svgEl('text', { x: 0, y: (pad * 0.6).toFixed(2), 'font-size': fs, 'text-anchor': 'middle', fill: C('--muted') }, 'AUDIENCE'));
@@ -524,7 +542,9 @@
       if (rg.kind === 'floor') return;
       var g = rigGeo(rg), col = rg.is_placeholder ? C('--ph') : C('--rig'), dash = rg.is_placeholder ? '6 4' : '';
       var act = rigActiveAll(rg);
-      var grp = svgEl('g', { 'data-rig': rg.id, style: 'cursor:' + (S.armed ? 'copy' : 'default') + (act ? '' : ';pointer-events:none'), opacity: act ? 1 : 0.18 });
+      var faceOn = g.kind === 'wall' && g.room && name !== 'top' && Math.abs(g.N[V.a]) < 0.7;
+      if (g.room) { col = C('--muted'); dash = rg.is_placeholder ? '6 4' : ''; }
+      var grp = svgEl('g', { 'data-rig': rg.id, style: 'cursor:' + (S.armed ? 'copy' : 'default') + (act ? '' : ';pointer-events:none'), opacity: act ? (faceOn ? 0.45 : 1) : 0.18 });
       var a1, b1, a2, b2;
       if (g.kind === 'wall') {
         var A0 = [g.A[0], g.A[1], g.A[2]], B0 = [g.A[0] + g.H[0] * g.W, g.A[1] + g.H[1] * g.W, g.A[2] + g.Hgt];
@@ -541,6 +561,8 @@
         else grp.appendChild(svgEl('line', { x1: a1, y1: -b1, x2: a2, y2: -b2, stroke: col, 'stroke-width': rg.kind === 'truss' ? 6 : 3, 'stroke-linecap': 'round', 'stroke-dasharray': dash, 'vector-effect': 'non-scaling-stroke', opacity: rg.kind === 'truss' ? 0.55 : 0.8 }));
       }
       var lx = Math.min(a1, a2), ly = Math.max(b1, b2);
+      if (faceOn && !curLevel(name)) { svg.appendChild(grp); return; }   // face-on room walls: outline only, no label
+      if (g.room && name === 'top') { var mid = [(a1 + a2) / 2, (b1 + b2) / 2]; lx = mid[0] + g.N[0] * 0.3 - (g.N[0] < -0.5 ? fs * 4.5 : Math.abs(g.N[0]) > 0.5 ? 0 : fs * 2); ly = mid[1] + g.N[1] * 0.3 + (g.N[1] > 0.5 ? fs * 1.4 : -fs * 0.2); }
       grp.appendChild(svgEl('text', { x: lx, y: -(ly) - fs * 0.6, 'font-size': fs * 0.85, fill: col }, rg.name + (rg.is_placeholder ? ' · TBC' : '')));
       svg.appendChild(grp);
     });
@@ -566,16 +588,59 @@
     // fixtures (draw selected last)
     var list = S.placements.slice().sort(function (p, q) { return (p.id === S.sel) - (q.id === S.sel); });
     list.forEach(function (p) {
-      var ft = ftype(p.fixture_type_id), d = dims(ft), c = world(p), sz = V.size(d), sel = p.id === S.sel;
+      var ft = ftype(p.fixture_type_id), d = foot(p), base = dims(ft), c = world(p), sz = V.size(d), sel = p.id === S.sel, yaw = yawOf(p);
       var noStock = !p.stock_item_id; if (CM.on && CM.anchor && CM.anchor.pid === p.id) sel = true;
       var pact = rigActiveAll(rigById(p.rig_position_id)) || p.id === S.sel;
       var g = svgEl('g', { 'data-pid': p.id, style: 'cursor:move' + (pact ? '' : ';pointer-events:none'), opacity: pact ? 1 : 0.2 });
-      g.appendChild(svgEl('rect', { x: c[V.a] - sz[0] / 2, y: -(c[V.b] + sz[1] / 2), width: sz[0], height: sz[1], rx: Math.min(sz[0], sz[1]) * 0.15,
-        fill: catCol(ft), 'fill-opacity': sel ? 0.7 : 0.45, stroke: sel ? C('--ink') : (noStock ? C('--bad-ink') : catCol(ft)),
-        'stroke-width': sel ? 3 : 1.5, 'stroke-dasharray': d.known ? '' : '3 3', 'vector-effect': 'non-scaling-stroke' }));
+      var look = { fill: catCol(ft), 'fill-opacity': sel ? 0.7 : 0.45, stroke: sel ? C('--ink') : (noStock ? C('--bad-ink') : catCol(ft)),
+        'stroke-width': sel ? 3 : 1.5, 'stroke-dasharray': d.known ? '' : '3 3', 'vector-effect': 'non-scaling-stroke' };
+      if (name === 'top') {
+        // true footprint, turned to its yaw, with a notch on the front face
+        var cx = c[0], cy = -c[1], body = svgEl('g', { transform: 'rotate(' + (-yaw).toFixed(1) + ' ' + cx.toFixed(3) + ' ' + cy.toFixed(3) + ')' });
+        body.appendChild(svgEl('rect', Object.assign({ x: cx - base.w / 2, y: cy - base.d / 2, width: base.w, height: base.d, rx: Math.min(base.w, base.d) * 0.15 }, look)));
+        var s = Math.min(base.w, base.d) * 0.28;
+        body.appendChild(svgEl('polygon', { points: [[cx - s, cy + base.d / 2 - s * 0.9], [cx + s, cy + base.d / 2 - s * 0.9], [cx, cy + base.d / 2]].map(function (v) { return v[0].toFixed(3) + ',' + v[1].toFixed(3); }).join(' '), fill: C('--ink'), opacity: 0.55, 'pointer-events': 'none' }));
+        g.appendChild(body);
+      } else {
+        g.appendChild(svgEl('rect', Object.assign({ x: c[V.a] - sz[0] / 2, y: -(c[V.b] + sz[1] / 2), width: sz[0], height: sz[1], rx: Math.min(sz[0], sz[1]) * 0.15 }, look)));
+      }
       if (name === 'top' || sz[0] > 0.25) g.appendChild(svgEl('text', { x: c[V.a], y: -(c[V.b]) + fs * 0.3, 'font-size': fs * 0.7, 'text-anchor': 'middle', fill: C('--ink'), 'pointer-events': 'none' }, p.label || shortName(ft)));
       svg.appendChild(g);
+      // rotate handle (top view, selected, editable)
+      if (name === 'top' && p.id === S.sel && D.me.role !== 'viewer' && !CM.on) {
+        var a = yaw * Math.PI / 180, f = [Math.sin(a), -Math.cos(a)], reach = Math.max(base.w, base.d) / 2 + 0.35;
+        var hx = c[0] + f[0] * reach, hy = c[1] + f[1] * reach, hr = Math.max(0.09, fs * 0.55);
+        var hg = svgEl('g', { 'data-rot': p.id, style: 'cursor:grab' });
+        hg.appendChild(svgEl('line', { x1: c[0], y1: -c[1], x2: hx, y2: -hy, stroke: C('--sel'), 'stroke-width': 1.5, 'stroke-dasharray': '3 2', 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none' }));
+        hg.appendChild(svgEl('circle', { cx: hx, cy: -hy, r: hr * 2.2, fill: 'transparent' }));
+        hg.appendChild(svgEl('circle', { cx: hx, cy: -hy, r: hr, fill: C('--bg'), stroke: C('--sel'), 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
+        hg.appendChild(svgEl('text', { x: hx + hr * 1.6, y: -hy + fs * 0.25, 'font-size': fs * 0.7, fill: C('--sel'), 'pointer-events': 'none' }, Math.round(rotOf(p)) + '°'));
+        svg.appendChild(hg);
+      }
     });
+  }
+
+  // rotate a placement; keeps it legal on its plane, or refuses
+  function setRotation(p, deg) {
+    var old = p.rotation_deg, rg = rigById(p.rig_position_id);
+    p.rotation_deg = Math.round(normDeg(deg) * 10) / 10;
+    if (p.rotation_deg === -180) p.rotation_deg = 180;
+    var res = resolve(p, rg, { t: num(p.offset_m) || 0, t2: p.offset2_m == null ? null : num(p.offset2_m) }, true);
+    if (!res) { p.rotation_deg = old; return false; }
+    p.offset_m = res.t; p.offset2_m = res.t2; S.dirty = true; return true;
+  }
+  function rotateSel(by) {
+    var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p || D.me.role === 'viewer') return;
+    if (!setRotation(p, rotOf(p) + by)) flash('No room to turn it there — it would clash or hang off the end.');
+    refreshCables(); render();
+  }
+  // plane params that keep a fixture near where it already is (used when moving it to another plane)
+  function paramsFromWorld(rg, c) {
+    var g = rigGeo(rg);
+    if (g.kind === 'area') return { t: c[0], t2: c[1] };
+    if (g.kind === 'wall') return { t: (c[0] - g.A[0]) * g.H[0] + (c[1] - g.A[1]) * g.H[1], t2: c[2] - g.A[2] };
+    if (g.kind === 'line') return { t: (c[0] - g.A[0]) * g.dir[0] + (c[1] - g.A[1]) * g.dir[1] + (c[2] - g.A[2]) * g.dir[2], t2: null };
+    return { t: 0, t2: null };
   }
 
   // ---------------- pointer: place + drag ----------------
@@ -599,11 +664,13 @@
   function rigDist(name, rg, q) {
     var V = VIEWS[name], g = rigGeo(rg);
     if (g.kind === 'area') {
-      if (name === 'top') return inPoly(q, g.poly) ? 0.05 : 9;
+      if (name === 'top') return inPoly(q, g.poly) ? 0.05 - g.z * 0.02 : 9;   // the deck wins over the room floor
       var xs = g.poly.map(function (p) { return p[V.a]; });
       return segDist(q, [Math.min.apply(null, xs), g.z], [Math.max.apply(null, xs), g.z]) + 0.05;
     }
     if (g.kind === 'wall') {
+      // a room wall seen face-on covers the whole view — only target it when its layer is picked
+      if (g.room && name !== 'top' && Math.abs(g.N[V.a]) < 0.7 && !curLevel(name)) return 9;
       var A0 = g.A, B0 = [g.A[0] + g.H[0] * g.W, g.A[1] + g.H[1] * g.W, g.A[2] + g.Hgt];
       var a1 = Math.min(A0[V.a], B0[V.a]), a2 = Math.max(A0[V.a], B0[V.a]), b1 = Math.min(A0[V.b], B0[V.b]), b2 = Math.max(A0[V.b], B0[V.b]);
       var dx = Math.max(a1 - q[0], 0, q[0] - a2), dy = Math.max(b1 - q[1], 0, q[1] - b2); return Math.hypot(dx, dy);
@@ -620,7 +687,8 @@
       return V.a === 0 ? { t: q[0], t2: cur.t2 != null ? cur.t2 : 1 } : { t: cur.t, t2: q[0] };
     }
     if (g.kind === 'wall') {
-      var u = name === 'side' ? cur.t : ((q[0] - g.A[V.a]) / (g.H[V.a] || 1));
+      var u = name === 'top' ? (q[0] - g.A[0]) * g.H[0] + (q[1] - g.A[1]) * g.H[1]
+        : Math.abs(g.H[V.a]) > 0.3 ? (q[0] - g.A[V.a]) / g.H[V.a] : cur.t;
       var v = name === 'top' ? cur.t2 : q[1] - g.A[2];
       return { t: u, t2: v };
     }
@@ -650,11 +718,14 @@
       return cands.length ? { t: cands[0], t2: null } : null;
     }
     if (g.kind === 'wall') {
-      var u = want.t, v = want.t2 == null ? d.h / 2 : want.t2;
+      d = local(p);
+      var defV = d.h / 2;
+      if (g.room) { var lvT = curLevel('top'); defV = lvT ? (lvT.lo + lvT.hi) / 2 - g.A[2] : Math.min(3, g.Hgt - d.h / 2); }
+      var u = want.t, v = want.t2 == null ? defV : want.t2;
       if (ft.category === 'led_panel') { u = d.w / 2 + Math.round((u - d.w / 2) / d.w) * d.w; v = d.h / 2 + Math.round((v - d.h / 2) / d.h) * d.h; }
       else { u = snap(u); v = snap(v); }
       u = Math.max(d.w / 2, Math.min(g.W - d.w / 2, u)); v = Math.max(d.h / 2, Math.min(Math.max(g.Hgt, d.h) - d.h / 2, v));
-      var clashAt = function (uu, vv) { return others.some(function (o) { var od = dims(ftype(o.fixture_type_id)); return Math.abs(uu - num(o.offset_m)) < (d.w + od.w) / 2 - 1e-6 && Math.abs(vv - num(o.offset2_m)) < (d.h + od.h) / 2 - 1e-6; }); };
+      var clashAt = function (uu, vv) { return others.some(function (o) { var od = local(o); return Math.abs(uu - num(o.offset_m)) < (d.w + od.w) / 2 - 1e-6 && Math.abs(vv - num(o.offset2_m)) < (d.h + od.h) / 2 - 1e-6; }); };
       if (!clashAt(u, v)) return { t: r2(u), t2: r2(v) };
       if (ft.category !== 'led_panel') return null;
       // panels: jump to the nearest free cell on the wall grid
@@ -666,9 +737,22 @@
       return best ? { t: best.t, t2: best.t2 } : null;
     }
     // floor area
+    d = foot(p);
     var x = snap(want.t), y = snap(want.t2 == null ? 1 : want.t2);
-    if (!inPoly([x, y], g.poly)) return null;
-    var hit = others.some(function (o) { var od = dims(ftype(o.fixture_type_id)); return Math.abs(x - num(o.offset_m)) < (d.w + od.w) / 2 + clr - 1e-6 && Math.abs(y - num(o.offset2_m)) < (d.d + od.d) / 2 + clr - 1e-6; });
+    if (isRoomFloor(rg)) {
+      // room floor: keep the whole footprint inside the room, and pull it flush when it's near a wall
+      var px = g.poly.map(function (v) { return v[0]; }), py = g.poly.map(function (v) { return v[1]; });
+      var bx = [Math.min.apply(null, px) + d.w / 2, Math.max.apply(null, px) - d.w / 2], by = [Math.min.apply(null, py) + d.d / 2, Math.max.apply(null, py) - d.d / 2];
+      var MAG = 0.2;
+      x = Math.max(bx[0], Math.min(bx[1], x)); y = Math.max(by[0], Math.min(by[1], y));
+      if (x - bx[0] < MAG) x = bx[0]; else if (bx[1] - x < MAG) x = bx[1];
+      if (y - by[0] < MAG) y = by[0]; else if (by[1] - y < MAG) y = by[1];
+      x = r2(x); y = r2(y);
+      // not under the deck
+      var under = [[x, y], [x - d.w / 2, y - d.d / 2], [x + d.w / 2, y - d.d / 2], [x - d.w / 2, y + d.d / 2], [x + d.w / 2, y + d.d / 2]].some(function (v) { return insideDeck(v[0], v[1]); });
+      if (under) return null;
+    } else if (!inPoly([x, y], g.poly)) return null;
+    var hit = others.some(function (o) { var od = foot(o); return Math.abs(x - num(o.offset_m)) < (d.w + od.w) / 2 + clr - 1e-6 && Math.abs(y - num(o.offset2_m)) < (d.d + od.d) / 2 + clr - 1e-6; });
     return hit ? null : { t: r2(x), t2: r2(y) };
   }
 
@@ -698,6 +782,8 @@
     svg.addEventListener('pointerdown', function (ev) {
       if (Object.keys(ptrs).length > 1) return;
       var q = svgPoint(svg, ev), canEdit = D.me.role !== 'viewer';
+      var rh = ev.target.closest('[data-rot]');
+      if (rh && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: rh.getAttribute('data-rot'), rot: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
       var fx = ev.target.closest('[data-pid]');
       if (CM.on && canEdit) { cableTap(name, q, fx ? fx.getAttribute('data-pid') : null); return; }
       var cb = ev.target.closest('[data-cid]');
@@ -739,6 +825,14 @@
     svg.addEventListener('pointermove', function (ev) {
       if (!drag || drag.svg !== svg || pinch) return;
       var p = S.placements.find(function (x) { return x.id === drag.pid; }); if (!p) return;
+      if (drag.rot) {
+        var cw = world(p), qq = svgPoint(svg, ev), fx0 = qq[0] - cw[0], fy0 = qq[1] - cw[1]; if (Math.hypot(fx0, fy0) < 0.05) return;
+        var g0 = rigGeo(rigById(p.rig_position_id)), yawW = Math.atan2(fx0, -fy0) * 180 / Math.PI;
+        var rel = yawW - (g0.kind === 'wall' ? wallYaw(g0) : 0), stepD = ev.shiftKey ? 1 : 15;
+        rel = Math.round(rel / stepD) * stepD;
+        if (Math.abs(normDeg(rel - rotOf(p))) > 0.05 && setRotation(p, rel)) { drag.moved = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
+        return;
+      }
       var rg = rigById(p.rig_position_id), q = svgPoint(svg, ev), want = toParams(name, rg, q, p);
       if (!want) return;
       var res = resolve(p, rg, want, ev.shiftKey);
@@ -759,9 +853,9 @@
     });
     // trusses, poles, points and the LED wall win over the deck whenever the tap is near one
     if (!best) best = floor;
-    if (!best) { flash('Tap closer to a truss, pole, point or the deck. ' + (ft.category === 'led_panel' ? 'LED panels go on the LED wall or deck.' : '')); return; }
+    if (!best) { flash('Tap closer to a truss, pole, point, wall, the deck or the room floor. ' + (ft.category === 'led_panel' ? 'LED panels go on the LED wall or deck.' : '')); return; }
     var p = { id: uuid(), rig_position_id: best.rg.id, fixture_type_id: ft.id, stock_item_id: null, offset_m: 0, offset2_m: null,
-      pan_deg: 0, tilt_deg: 0, hang: best.rg.kind === 'floor' ? 'floor' : 'under', label: null, universe: null, address: null, mode: null };
+      pan_deg: 0, tilt_deg: 0, rotation_deg: 0, hang: best.rg.kind === 'floor' ? 'floor' : 'under', label: null, universe: null, address: null, mode: null };
     var res = resolve(p, best.rg, toParams(name, best.rg, q, null) || { t: 0, t2: null }, false);
     if (!res) { flash("No room there — it would clash with something already on " + best.rg.name + '.'); return; }
     p.offset_m = res.t; p.offset2_m = res.t2;
@@ -782,6 +876,7 @@
     var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); e.preventDefault(); return; }
     if (e.key === 'Escape') { S.sel = null; S.armed = null; S.selCable = null; render(); return; }
+    if (e.key === 'r' || e.key === 'R') { rotateSel(e.shiftKey ? -15 : 15); e.preventDefault(); return; }
     var step = e.shiftKey ? 0.01 : GRID, dt = 0, dt2 = 0;
     if (e.key === 'ArrowRight') dt = step; else if (e.key === 'ArrowLeft') dt = -step;
     else if (e.key === 'ArrowUp') dt2 = step; else if (e.key === 'ArrowDown') dt2 = -step; else return;
@@ -858,6 +953,8 @@
               return '<li data-pick="' + q.id + '"><span><i class="sw" style="background:' + catCol(ft) + '"></i>' + esc(q.label || ft.model) +
                 (si ? ' <span class="muted">· ' + esc(unitName(si)) + '</span>' : ' <span style="color:var(--bad-ink)">· no stock</span>') + '</span><span class="ad">' + (q.universe && q.address ? q.universe + '/' + q.address : '—') + '</span></li>'; }).join('') + '</ul>';
         }).join('');
+      box.insertAdjacentHTML('beforeend', roomHtml());
+      wireRoom();
       if ($('b-autopatch')) $('b-autopatch').onclick = autoPatch;
       Array.prototype.forEach.call(box.querySelectorAll('[data-pick]'), function (li) { li.onclick = function () { S.sel = li.getAttribute('data-pick'); S.armed = null; render(); }; });
       return;
@@ -882,6 +979,8 @@
       '<div class="kv"><div><label>' + posLbl[0] + '</label><input id="i-t" type="number" step="0.05" value="' + fmt(num(p.offset_m) || 0) + '"' + ro + '></div>' +
       (posLbl[1] ? '<div><label>' + posLbl[1] + '</label><input id="i-t2" type="number" step="0.05" value="' + fmt(num(p.offset2_m) || 0) + '"' + ro + '></div>' : '<div></div>') + '</div>' +
       (g.kind === 'line' || g.kind === 'point' ? '<label>Mounting</label><select id="i-hang"' + ro + '>' + ['under', 'over', 'side'].map(function (h) { return '<option' + (h === p.hang ? ' selected' : '') + '>' + h + '</option>'; }).join('') + '</select>' : '') +
+      '<label>Rotation ° ' + (g.kind === 'wall' ? '<span class="muted">(0 = back on the wall)</span>' : '<span class="muted">(0 = facing the audience)</span>') + '</label>' +
+      '<div style="display:flex;gap:4px"><button type="button" id="i-rl" title="Turn 90° left"' + ro + '>⟲</button><input id="i-rot" type="number" step="15" value="' + rotOf(p) + '"' + ro + '><button type="button" id="i-rr" title="Turn 90° right"' + ro + '>⟳</button></div>' +
       '<div class="kv"><div><label>Pan °</label><input id="i-pan" type="number" step="5" value="' + (num(p.pan_deg) || 0) + '"' + ro + '></div><div><label>Tilt °</label><input id="i-tilt" type="number" step="5" value="' + (num(p.tilt_deg) || 0) + '"' + ro + '></div></div>' +
       '<div class="kv"><div><label>Universe</label><input id="i-uni" type="number" min="1" value="' + (p.universe || '') + '"' + ro + '></div><div><label>Address</label><input id="i-addr" type="number" min="1" max="512" value="' + (p.address || '') + '"' + ro + '></div></div>' +
       (modes ? '<label>DMX mode</label><select id="i-mode"' + ro + '>' + modes + '</select>' : '') +
@@ -895,10 +994,16 @@
       if (s) { p.universe = s.default_universe; p.address = s.default_address; p.mode = s.default_mode || p.mode; } upd();
     };
     $('i-rig').onchange = function () {
-      var nr = rigById(this.value), res = resolve(p, nr, { t: 0, t2: rigGeo(nr).kind === 'area' ? 1 : null }, false);
-      if (!res) { flash('No free spot on ' + nr.name + '.'); render(); return; }
-      p.rig_position_id = nr.id; p.offset_m = res.t; p.offset2_m = res.t2; p.hang = nr.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang); upd();
+      var nr = rigById(this.value), oldRig = p.rig_position_id, oldRot = p.rotation_deg, here = world(p);
+      p.rig_position_id = nr.id;
+      if (rigGeo(nr).kind === 'wall' || rigGeo(rg).kind === 'wall') p.rotation_deg = 0;   // snap flat to the new wall / face the audience
+      var res = resolve(p, nr, paramsFromWorld(nr, here), false);
+      if (!res) { p.rig_position_id = oldRig; p.rotation_deg = oldRot; flash('No free spot on ' + nr.name + ' near there.'); render(); return; }
+      p.offset_m = res.t; p.offset2_m = res.t2; p.hang = nr.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang); upd();
     };
+    $('i-rot').onchange = function () { if (!setRotation(p, num(this.value) || 0)) flash('No room to turn it there.'); upd(); };
+    $('i-rl').onclick = function () { rotateSel(90); };
+    $('i-rr').onclick = function () { rotateSel(-90); };
     var setPos = function () {
       var res = resolve(p, rg, { t: num($('i-t').value), t2: $('i-t2') ? num($('i-t2').value) : null }, true);
       if (!res) { flash("That spot clashes or is off the plane — left it where it was."); render(); return; }
@@ -917,6 +1022,32 @@
       var res = resolve(q, rg, { t: (num(p.offset_m) || 0) + extentAlongSafe(p, g) + 0.1, t2: p.offset2_m }, false);
       if (!res) { flash('No room for another on ' + rg.name + '.'); return; }
       q.offset_m = res.t; q.offset2_m = res.t2; assignStock(q); S.placements.push(q); S.sel = q.id; upd();
+    };
+  }
+  // ---------------- room (walls + floor off the deck) ----------------
+  function roomHtml() {
+    var st = S.stage, ro = D.me.role === 'viewer' ? ' disabled' : '', ph = (st.placeholder_fields || []).indexOf('room') >= 0;
+    var v = function (k) { return st[k] == null ? '' : num(st[k]); };
+    return '<details class="grp" id="room-box"' + (st.room_front_y_m == null ? ' open' : '') + '><summary>Room walls <small>' + (st.room_front_y_m == null ? 'not set' : ph ? 'estimate — measure me' : 'set') + '</small></summary><div style="padding:0 10px 10px">' +
+      '<p class="muted" style="font-size:12px">Metres from the centre of the stage front edge. Back wall is behind the stage (+), rear wall is out past the audience (−).</p>' +
+      '<div class="kv"><div><label>Room width</label><input id="rm-w" type="number" step="0.1" value="' + v('room_width_m') + '"' + ro + '></div>' +
+      '<div><label>Ceiling height</label><input id="rm-h" type="number" step="0.1" value="' + v('room_height_m') + '"' + ro + '></div>' +
+      '<div><label>Back wall (y)</label><input id="rm-b" type="number" step="0.1" value="' + v('room_back_y_m') + '"' + ro + '></div>' +
+      '<div><label>Rear wall (y)</label><input id="rm-f" type="number" step="0.1" value="' + v('room_front_y_m') + '"' + ro + '></div></div>' +
+      (ro ? '' : '<div class="row"><button type="button" id="rm-save">Save room</button></div>') + '</div></details>';
+  }
+  function wireRoom() {
+    if (!$('rm-save')) return;
+    $('rm-save').onclick = function () {
+      var data = { stage_id: S.stage.id, width: num($('rm-w').value), height: num($('rm-h').value), back_y: num($('rm-b').value), front_y: num($('rm-f').value) };
+      if (!(data.width > 0 && data.height > 0) || data.back_y == null || data.front_y == null || data.front_y >= 0 || data.back_y <= 0) { flash('Fill in all four — rear wall must be negative (audience side), back wall positive.'); return; }
+      if (S.dirty && !confirm('Save the room now? Your unsaved layout changes stay in this tab — remember to Save the layout too.')) return;
+      this.disabled = true;
+      call('room_save', data).then(function (r) {
+        if (!r.ok) { flash(errText(r), 'bad'); render(); return; }
+        var i = D.stages.findIndex(function (s) { return s.id === S.stage.id; }); D.stages[i] = r.stage; S.stage = r.stage;
+        refreshCables(); render(); flash('Room saved. Fixtures on the walls moved with them.', 'ok');
+      }).catch(function (e) { flash('Could not save the room. ' + e.message, 'bad'); render(); });
     };
   }
   function renderCableInspector(box, c) {
@@ -963,6 +1094,8 @@
   $('cb-break').onclick = function () { CM.anchor = null; render(); };
   $('cb-done').onclick = function () { CM.on = false; CM.anchor = null; render(); };
   $('sb-done').onclick = function () { S.sel = null; render(); };
+  $('sb-rl').onclick = function () { rotateSel(90); };
+  $('sb-rr').onclick = function () { rotateSel(-90); };
   $('sb-dup').onclick = function () { var b = $('i-dup'); if (b) b.click(); };
 
   // ---------------- auto-patch ----------------
