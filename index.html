@@ -162,7 +162,7 @@
   <main>
     <aside class="left">
       <h2>Fixtures</h2>
-      <p id="hint" class="muted">Pick a fixture, then tap a truss, pole, point, wall, the deck or the room floor in any view. Drag to slide it along — on the floor it snaps flush to a wall. Drag the red handle (top view) or press R to rotate. Arrow keys nudge 5cm (Shift = 1cm).</p>
+      <p id="hint" class="muted">Pick a fixture, then tap anywhere. Near a truss, pole, wall or the deck it snaps on; anywhere else it floats in free space. Drag to move — it snaps onto whatever it gets close to. Drag the red handle (top view) or press R to rotate. Arrow keys nudge 5cm (Shift = 1cm).</p>
       <div id="palette"></div>
     </aside>
     <section id="views">
@@ -262,6 +262,7 @@
   // On a wall it is relative to the wall, so 0 = back flat on the wall, facing into the room.
   function rotOf(p) { return num(p.rotation_deg) || 0; }
   function wallYaw(g) { return Math.atan2(g.N[0], -g.N[1]) * 180 / Math.PI; }
+  function applyRes(p, res) { p.offset_m = res.t; p.offset2_m = res.t2; p.offset3_m = res.t3 != null ? res.t3 : null; }
   function yawOf(p) { var g = rigGeo(rigById(p.rig_position_id)); return (g.kind === 'wall' ? wallYaw(g) : 0) + rotOf(p); }
   function spin(w, d, deg) { var a = deg * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)); return { w: c * w + s * d, d: s * w + c * d }; }
   function local(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, rotOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }   // in the plane's own frame
@@ -276,6 +277,7 @@
   function rigGeo(r) {
     var A = [num(r.x1), num(r.y1), num(r.z1)];
     var B = [num(r.x2) != null ? num(r.x2) : A[0], num(r.y2) != null ? num(r.y2) : A[1], num(r.z2) != null ? num(r.z2) : A[2]];
+    if (r.kind === 'free') return { kind: 'free' };
     if (r.kind === 'floor') return { kind: 'area', A: A, z: A[2], poly: r.area || S.stage.outline };
     if (r.kind === 'led_wall' || r.kind === 'wall') {
       var hx = B[0] - A[0], hy = B[1] - A[1], W = Math.hypot(hx, hy), H = [hx / (W || 1), hy / (W || 1)];
@@ -286,8 +288,10 @@
     var v = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], len = Math.hypot(v[0], v[1], v[2]);
     return { kind: len < 1e-6 ? 'point' : 'line', A: A, B: B, len: len, dir: len ? [v[0] / len, v[1] / len, v[2] / len] : [1, 0, 0] };
   }
+  function freeRig() { return S.stage.rig_positions.find(function (r) { return r.kind === 'free'; }); }
   function allowed(ft, r) {
-    if (ft.category === 'led_panel') return r.kind === 'led_wall' || r.kind === 'floor';
+    if (r.kind === 'free') return ft.category !== 'other';
+    if (ft.category === 'led_panel') return r.kind === 'led_wall' || r.kind === 'floor' || r.kind === 'truss' || r.kind === 'pipe';
     if (r.kind === 'led_wall') return false;
     if (ft.category === 'other') return false;   // e.g. dimmer racks
     return true;
@@ -299,6 +303,7 @@
   // world centre of a placement
   function world(p) {
     var r = rigById(p.rig_position_id), g = rigGeo(r), d = foot(p), t = num(p.offset_m) || 0;
+    if (g.kind === 'free') return [t, num(p.offset2_m) || 0, num(p.offset3_m) || 0];
     if (g.kind === 'area') return [t, num(p.offset2_m) || 0, g.z + d.h / 2];
     if (g.kind === 'wall') { var L = local(p); return [g.A[0] + g.H[0] * t + g.N[0] * L.d / 2, g.A[1] + g.H[1] * t + g.N[1] * L.d / 2, g.A[2] + (num(p.offset2_m) || L.h / 2)]; }
     var c = g.kind === 'point' ? g.A.slice() : [g.A[0] + g.dir[0] * t, g.A[1] + g.dir[1] * t, g.A[2] + g.dir[2] * t];
@@ -427,6 +432,7 @@
     var xs = [], ys = [], zs = [0];
     S.stage.outline.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
     S.stage.rig_positions.forEach(function (r) {
+      if (r.kind === 'free') return;
       [['x1', xs], ['x2', xs], ['y1', ys], ['y2', ys], ['z1', zs], ['z2', zs]].forEach(function (k) { if (r[k[0]] != null) k[1].push(num(r[k[0]])); });
       if (r.area) r.area.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
     });
@@ -476,13 +482,14 @@
   var LV = { top: -1, front: -1, side: -1 };
   function rigRange(rg, ax) {
     var g = rigGeo(rg);
+    if (g.kind === 'free') return [-1e9, 1e9];
     if (g.kind === 'area') { if (ax === 2) return [g.z, g.z]; var vs = g.poly.map(function (p) { return p[ax]; }); return [Math.min.apply(null, vs), Math.max.apply(null, vs)]; }
     if (g.kind === 'wall') { var B = [g.A[0] + g.H[0] * g.W, g.A[1] + g.H[1] * g.W, g.A[2] + g.Hgt]; return [Math.min(g.A[ax], B[ax]), Math.max(g.A[ax], B[ax])]; }
     var b = g.kind === 'point' ? g.A : g.B; return [Math.min(g.A[ax], b[ax]), Math.max(g.A[ax], b[ax])];
   }
   function levels(name) {
     var ax = LAX[name], pts = [];
-    S.stage.rig_positions.forEach(function (rg) { var r = rigRange(rg, ax); if (r[1] - r[0] < 0.4) pts.push({ v: (r[0] + r[1]) / 2, n: rg.name }); });
+    S.stage.rig_positions.forEach(function (rg) { if (rg.kind === 'free') return; var r = rigRange(rg, ax); if (r[1] - r[0] < 0.4) pts.push({ v: (r[0] + r[1]) / 2, n: rg.name }); });
     pts.sort(function (a, b) { return a.v - b.v; });
     var out = [];
     pts.forEach(function (p) { var last = out[out.length - 1]; if (last && p.v - last.hi < 0.35) { last.hi = p.v; last.names.push(p.n); } else out.push({ lo: p.v, hi: p.v, names: [p.n] }); });
@@ -539,7 +546,7 @@
 
     // rig positions
     S.stage.rig_positions.forEach(function (rg) {
-      if (rg.kind === 'floor') return;
+      if (rg.kind === 'floor' || rg.kind === 'free') return;
       var g = rigGeo(rg), col = rg.is_placeholder ? C('--ph') : C('--rig'), dash = rg.is_placeholder ? '6 4' : '';
       var act = rigActiveAll(rg);
       var faceOn = g.kind === 'wall' && g.room && name !== 'top' && Math.abs(g.N[V.a]) < 0.7;
@@ -625,9 +632,9 @@
     var old = p.rotation_deg, rg = rigById(p.rig_position_id);
     p.rotation_deg = Math.round(normDeg(deg) * 10) / 10;
     if (p.rotation_deg === -180) p.rotation_deg = 180;
-    var res = resolve(p, rg, { t: num(p.offset_m) || 0, t2: p.offset2_m == null ? null : num(p.offset2_m) }, true);
+    var res = resolve(p, rg, { t: num(p.offset_m) || 0, t2: p.offset2_m == null ? null : num(p.offset2_m), t3: num(p.offset3_m) }, true);
     if (!res) { p.rotation_deg = old; return false; }
-    p.offset_m = res.t; p.offset2_m = res.t2; S.dirty = true; return true;
+    applyRes(p, res); S.dirty = true; return true;
   }
   function rotateSel(by) {
     var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p || D.me.role === 'viewer') return;
@@ -637,6 +644,7 @@
   // plane params that keep a fixture near where it already is (used when moving it to another plane)
   function paramsFromWorld(rg, c) {
     var g = rigGeo(rg);
+    if (g.kind === 'free') return { t: c[0], t2: c[1], t3: c[2] };
     if (g.kind === 'area') return { t: c[0], t2: c[1] };
     if (g.kind === 'wall') return { t: (c[0] - g.A[0]) * g.H[0] + (c[1] - g.A[1]) * g.H[1], t2: c[2] - g.A[2] };
     if (g.kind === 'line') return { t: (c[0] - g.A[0]) * g.dir[0] + (c[1] - g.A[1]) * g.dir[1] + (c[2] - g.A[2]) * g.dir[2], t2: null };
@@ -682,6 +690,10 @@
   function toParams(name, rg, q, p) {
     var V = VIEWS[name], g = rigGeo(rg), cur = p ? { t: num(p.offset_m) || 0, t2: num(p.offset2_m) } : { t: 0, t2: null };
     if (g.kind === 'point') return { t: 0, t2: null };
+    if (g.kind === 'free') {
+      var c0 = p ? world(p) : freeDefault(name, null), out = [c0[0], c0[1], c0[2]]; out[V.a] = q[0]; out[V.b] = q[1];
+      return { t: out[0], t2: out[1], t3: out[2] };
+    }
     if (g.kind === 'area') {
       if (name === 'top') return { t: q[0], t2: q[1] };
       return V.a === 0 ? { t: q[0], t2: cur.t2 != null ? cur.t2 : 1 } : { t: cur.t, t2: q[0] };
@@ -708,6 +720,7 @@
     var others = S.placements.filter(function (o) { return o.id !== p.id && o.rig_position_id === rg.id; });
     var step = fine ? 0.01 : GRID, snap = function (v) { return Math.round(v / step) * step; };
     if (g.kind === 'point') return { t: 0, t2: null };
+    if (g.kind === 'free') return { t: r2(snap(want.t)), t2: r2(snap(want.t2 || 0)), t3: r2(Math.max(0, snap(want.t3 || 0))) };
     if (g.kind === 'line') {
       var e = extentAlong(p, g), lo = Math.min(e / 2, g.len / 2), hi = Math.max(g.len - e / 2, g.len / 2);
       var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return Math.abs(t - num(o.offset_m)) >= (e + extentAlong(o, g)) / 2 + clr - 1e-6; }); };
@@ -833,32 +846,72 @@
         if (Math.abs(normDeg(rel - rotOf(p))) > 0.05 && setRotation(p, rel)) { drag.moved = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
         return;
       }
-      var rg = rigById(p.rig_position_id), q = svgPoint(svg, ev), want = toParams(name, rg, q, p);
+      var rg = rigById(p.rig_position_id), q = svgPoint(svg, ev), tgt = dragTarget(name, p, q, svg), res = null;
+      if (tgt && tgt.id !== rg.id) {
+        // hop to another plane (truss, floor, wall) or out into free space
+        var keep = { rig: p.rig_position_id, rot: p.rotation_deg, hang: p.hang, o: [p.offset_m, p.offset2_m, p.offset3_m] }, here = world(p), wasWall = rigGeo(rg).kind === 'wall';
+        p.rig_position_id = tgt.id;
+        if (wasWall || rigGeo(tgt).kind === 'wall') p.rotation_deg = 0;
+        p.hang = tgt.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang);
+        var w2 = tgt.kind === 'free' ? paramsFromWorld(tgt, here) : toParams(name, tgt, q, null);
+        if (tgt.kind === 'free') { var V2 = VIEWS[name], o3 = [w2.t, w2.t2, w2.t3]; o3[V2.a] = q[0]; o3[V2.b] = q[1]; w2 = { t: o3[0], t2: o3[1], t3: o3[2] }; }
+        res = w2 && resolve(p, tgt, w2, ev.shiftKey);
+        if (!res) { p.rig_position_id = keep.rig; p.rotation_deg = keep.rot; p.hang = keep.hang; return; }
+        applyRes(p, res); drag.moved = true; S.dirty = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; return;
+      }
+      var want = toParams(name, rg, q, p);
       if (!want) return;
-      var res = resolve(p, rg, want, ev.shiftKey);
-      if (res && (res.t !== num(p.offset_m) || res.t2 !== num(p.offset2_m))) { p.offset_m = res.t; p.offset2_m = res.t2; drag.moved = true; S.dirty = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
+      res = resolve(p, rg, want, ev.shiftKey);
+      if (res && (res.t !== num(p.offset_m) || res.t2 !== num(p.offset2_m) || (res.t3 != null && res.t3 !== num(p.offset3_m)))) { applyRes(p, res); drag.moved = true; S.dirty = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
     });
     svg.addEventListener('pointerup', function () { if (drag && drag.moved) { refreshCables(); render(); } drag = null; });
   });
 
+  // default world point for something dropped into free space in a view
+  function freeDefault(name, q) {
+    var lv = curLevel(name), c = [0, roomCentre()[1], num(S.stage.deck_height_m) + 1];
+    if (name === 'front') c[1] = lv ? (lv.lo + lv.hi) / 2 : roomCentre()[1];
+    if (name === 'side') c[0] = lv ? (lv.lo + lv.hi) / 2 : 0;
+    if (name === 'top') c[2] = lv ? (lv.lo + lv.hi) / 2 : 0;
+    if (q) { var V = VIEWS[name]; c[V.a] = q[0]; c[V.b] = q[1]; }
+    return c;
+  }
+  // while dragging: the plane under the pointer, or Free space when nothing is close enough
+  function dragTarget(name, p, q, svg) {
+    var ft = ftype(p.fixture_type_id), cur = rigById(p.rig_position_id), m = svg.getScreenCTM();
+    var tol = Math.min(0.6, Math.max(0.35, 28 / Math.abs(m ? m.a : 50))), onFloor = cur.kind === 'floor';
+    if (cur.kind !== 'free' && cur.kind !== 'floor' && rigDist(name, cur, q) < tol * 1.6) return cur;   // sticky: don't fall off by accident
+    var best = null, floor = null;
+    S.stage.rig_positions.forEach(function (rg) {
+      if (rg.kind === 'free' || !allowed(ft, rg) || !rigActiveAll(rg)) return;
+      var dd = rigDist(name, rg, q);
+      if (rg.kind === 'floor') { if (name === 'top' && !onFloor) return; if (dd < tol && (!floor || dd < floor.d)) floor = { rg: rg, d: dd }; return; }
+      if (dd < tol && (!best || dd < best.d)) best = { rg: rg, d: dd };
+    });
+    if (best) return best.rg;
+    if (floor) return floor.rg;
+    if (name === 'top' && onFloor) return cur;      // dragged off the floor in plan: stay put rather than float
+    return freeRig() && allowed(ft, freeRig()) ? freeRig() : cur;
+  }
   function placeAt(name, q) {
     var ft = ftype(S.armed), best = null, floor = null;
     // finger-sized tolerance: ~28 screen px in world metres, at least 0.35m
     var svg = $(VIEWS[name].svg), m = svg.getScreenCTM(), tol = Math.min(0.6, Math.max(0.35, 28 / Math.abs(m ? m.a : 50)));
     S.stage.rig_positions.forEach(function (rg) {
-      if (!allowed(ft, rg) || !rigActiveAll(rg)) return;
+      if (rg.kind === 'free' || !allowed(ft, rg) || !rigActiveAll(rg)) return;
       var dd = rigDist(name, rg, q);
       if (rg.kind === 'floor') { if (dd < tol && (!floor || dd < floor.d)) floor = { rg: rg, d: dd }; return; }
       if (dd < tol && (!best || dd < best.d)) best = { rg: rg, d: dd };
     });
     // trusses, poles, points and the LED wall win over the deck whenever the tap is near one
     if (!best) best = floor;
+    if (!best && freeRig() && allowed(ft, freeRig())) best = { rg: freeRig(), d: 0 };
     if (!best) { flash('Tap closer to a truss, pole, point, wall, the deck or the room floor. ' + (ft.category === 'led_panel' ? 'LED panels go on the LED wall or deck.' : '')); return; }
     var p = { id: uuid(), rig_position_id: best.rg.id, fixture_type_id: ft.id, stock_item_id: null, offset_m: 0, offset2_m: null,
-      pan_deg: 0, tilt_deg: 0, rotation_deg: 0, hang: best.rg.kind === 'floor' ? 'floor' : 'under', label: null, universe: null, address: null, mode: null };
+      pan_deg: 0, tilt_deg: 0, rotation_deg: 0, hang: best.rg.kind === 'floor' ? 'floor' : 'under', offset3_m: null, label: null, universe: null, address: null, mode: null };
     var res = resolve(p, best.rg, toParams(name, best.rg, q, null) || { t: 0, t2: null }, false);
     if (!res) { flash("No room there — it would clash with something already on " + best.rg.name + '.'); return; }
-    p.offset_m = res.t; p.offset2_m = res.t2;
+    applyRes(p, res);
     assignStock(p);
     S.placements.push(p); S.sel = p.id; S.dirty = true; render();
   }
@@ -877,14 +930,15 @@
     if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); e.preventDefault(); return; }
     if (e.key === 'Escape') { S.sel = null; S.armed = null; S.selCable = null; render(); return; }
     if (e.key === 'r' || e.key === 'R') { rotateSel(e.shiftKey ? -15 : 15); e.preventDefault(); return; }
-    var step = e.shiftKey ? 0.01 : GRID, dt = 0, dt2 = 0;
+    var step = e.shiftKey ? 0.01 : GRID, dt = 0, dt2 = 0, dt3 = 0;
     if (e.key === 'ArrowRight') dt = step; else if (e.key === 'ArrowLeft') dt = -step;
-    else if (e.key === 'ArrowUp') dt2 = step; else if (e.key === 'ArrowDown') dt2 = -step; else return;
+    else if (e.key === 'ArrowUp') dt2 = step; else if (e.key === 'ArrowDown') dt2 = -step;
+    else if (e.key === 'PageUp' || e.key === 'PageDown') { if (rigGeo(rigById(p.rig_position_id)).kind !== 'free') return; dt3 = e.key === 'PageUp' ? step : -step; } else return;
     e.preventDefault();
     var rg = rigById(p.rig_position_id), g = rigGeo(rg);
     if (g.kind === 'line' && !dt) dt = dt2, dt2 = 0;
-    var res = resolve(p, rg, { t: (num(p.offset_m) || 0) + dt, t2: p.offset2_m == null ? null : num(p.offset2_m) + dt2 }, true);
-    if (res) { p.offset_m = res.t; p.offset2_m = res.t2; S.dirty = true; render(); }
+    var res = resolve(p, rg, { t: (num(p.offset_m) || 0) + dt, t2: p.offset2_m == null ? null : num(p.offset2_m) + dt2, t3: (num(p.offset3_m) || 0) + dt3 }, true);
+    if (res) { applyRes(p, res); S.dirty = true; render(); }
   });
 
   // ---------------- palette ----------------
@@ -967,7 +1021,7 @@
     }).join('');
     var rigOpts = S.stage.rig_positions.filter(function (r) { return allowed(ft, r); }).map(function (r) { return '<option value="' + r.id + '"' + (r.id === rg.id ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('');
     var modes = (ft.dmx_modes || []).map(function (m) { return '<option' + (m.name === p.mode ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('');
-    var posLbl = g.kind === 'area' ? ['Across (x, m)', 'Depth (y, m)'] : g.kind === 'wall' ? ['From left (m)', 'Height on wall (m)'] : ['Along ' + rg.name + ' (m)', null];
+    var posLbl = g.kind === 'free' ? ['x (m)', 'y (m)', 'Height (m)'] : g.kind === 'area' ? ['Across (x, m)', 'Depth (y, m)'] : g.kind === 'wall' ? ['From left (m)', 'Height on wall (m)'] : ['Along ' + rg.name + ' (m)', null];
     var c = world(p);
     box.innerHTML =
       '<h2>' + esc(ft.model) + '</h2>' +
@@ -977,7 +1031,9 @@
       '<label>Stock item</label><select id="i-stock"' + ro + '>' + stockOpts + '</select>' +
       '<label>Rigging position</label><select id="i-rig"' + ro + '>' + rigOpts + '</select>' +
       '<div class="kv"><div><label>' + posLbl[0] + '</label><input id="i-t" type="number" step="0.05" value="' + fmt(num(p.offset_m) || 0) + '"' + ro + '></div>' +
-      (posLbl[1] ? '<div><label>' + posLbl[1] + '</label><input id="i-t2" type="number" step="0.05" value="' + fmt(num(p.offset2_m) || 0) + '"' + ro + '></div>' : '<div></div>') + '</div>' +
+      (posLbl[1] ? '<div><label>' + posLbl[1] + '</label><input id="i-t2" type="number" step="0.05" value="' + fmt(num(p.offset2_m) || 0) + '"' + ro + '></div>' : '<div></div>') +
+      (posLbl[2] ? '<div><label>' + posLbl[2] + '</label><input id="i-t3" type="number" step="0.05" min="0" value="' + fmt(num(p.offset3_m) || 0) + '"' + ro + '></div>' : '') + '</div>' +
+      (g.kind === 'free' ? '<p class="muted" style="font-size:12px">Floating in free space. Drag it near a truss, pole or the deck to snap it on.</p>' : '') +
       (g.kind === 'line' || g.kind === 'point' ? '<label>Mounting</label><select id="i-hang"' + ro + '>' + ['under', 'over', 'side'].map(function (h) { return '<option' + (h === p.hang ? ' selected' : '') + '>' + h + '</option>'; }).join('') + '</select>' : '') +
       '<label>Rotation ° ' + (g.kind === 'wall' ? '<span class="muted">(0 = back on the wall)</span>' : '<span class="muted">(0 = facing the audience)</span>') + '</label>' +
       '<div style="display:flex;gap:4px"><button type="button" id="i-rl" title="Turn 90° left"' + ro + '>⟲</button><input id="i-rot" type="number" step="15" value="' + rotOf(p) + '"' + ro + '><button type="button" id="i-rr" title="Turn 90° right"' + ro + '>⟳</button></div>' +
@@ -999,17 +1055,17 @@
       if (rigGeo(nr).kind === 'wall' || rigGeo(rg).kind === 'wall') p.rotation_deg = 0;   // snap flat to the new wall / face the audience
       var res = resolve(p, nr, paramsFromWorld(nr, here), false);
       if (!res) { p.rig_position_id = oldRig; p.rotation_deg = oldRot; flash('No free spot on ' + nr.name + ' near there.'); render(); return; }
-      p.offset_m = res.t; p.offset2_m = res.t2; p.hang = nr.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang); upd();
+      applyRes(p, res); p.hang = nr.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang); upd();
     };
     $('i-rot').onchange = function () { if (!setRotation(p, num(this.value) || 0)) flash('No room to turn it there.'); upd(); };
     $('i-rl').onclick = function () { rotateSel(90); };
     $('i-rr').onclick = function () { rotateSel(-90); };
     var setPos = function () {
-      var res = resolve(p, rg, { t: num($('i-t').value), t2: $('i-t2') ? num($('i-t2').value) : null }, true);
+      var res = resolve(p, rg, { t: num($('i-t').value), t2: $('i-t2') ? num($('i-t2').value) : null, t3: $('i-t3') ? num($('i-t3').value) : null }, true);
       if (!res) { flash("That spot clashes or is off the plane — left it where it was."); render(); return; }
-      p.offset_m = res.t; p.offset2_m = res.t2; upd();
+      applyRes(p, res); upd();
     };
-    $('i-t').onchange = setPos; if ($('i-t2')) $('i-t2').onchange = setPos;
+    $('i-t').onchange = setPos; if ($('i-t2')) $('i-t2').onchange = setPos; if ($('i-t3')) $('i-t3').onchange = setPos;
     if ($('i-hang')) $('i-hang').onchange = function () { p.hang = this.value; upd(); };
     $('i-pan').onchange = function () { p.pan_deg = num(this.value) || 0; upd(); };
     $('i-tilt').onchange = function () { p.tilt_deg = num(this.value) || 0; upd(); };
@@ -1019,9 +1075,9 @@
     $('i-del').onclick = removeSel;
     $('i-dup').onclick = function () {
       var q = JSON.parse(JSON.stringify(p)); q.id = uuid(); q.label = null;
-      var res = resolve(q, rg, { t: (num(p.offset_m) || 0) + extentAlongSafe(p, g) + 0.1, t2: p.offset2_m }, false);
+      var res = resolve(q, rg, { t: (num(p.offset_m) || 0) + extentAlongSafe(p, g) + 0.1, t2: p.offset2_m, t3: num(p.offset3_m) }, false);
       if (!res) { flash('No room for another on ' + rg.name + '.'); return; }
-      q.offset_m = res.t; q.offset2_m = res.t2; assignStock(q); S.placements.push(q); S.sel = q.id; upd();
+      applyRes(q, res); assignStock(q); S.placements.push(q); S.sel = q.id; upd();
     };
   }
   // ---------------- room (walls + floor off the deck) ----------------
