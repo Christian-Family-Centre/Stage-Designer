@@ -63,6 +63,10 @@
   .view svg { width:100%; height:100%; display:block; touch-action:none; user-select:none; }
   #tabs { display:none; }
   #views { position:relative; }
+  #views.max .view { display:none; }
+  #views.max .view.max { display:block; grid-column:1 / -1; grid-row:1 / -1; }
+  #views.max #tabs { display:none !important; }
+  .view.max .zmax { background:var(--sel); color:#fff; }
   #selbar { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); display:flex; gap:6px; align-items:center;
     background:var(--bg); border:2px solid var(--line); border-radius:12px; padding:6px 8px; box-shadow:0 4px 16px rgba(0,0,0,.18); z-index:5; max-width:calc(100% - 24px); }
   #selbar[hidden], #cablebar[hidden] { display:none; }
@@ -167,8 +171,8 @@
     </aside>
     <section id="views">
       <div id="tabs"><button data-v="top" type="button">Top</button><button data-v="front" type="button">Front</button><button data-v="side" type="button">Side</button></div>
-      <div class="view v-top on" data-v="top"><span class="vt">Top · audience at bottom</span><svg id="svg-top"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Lower layer" title="Lower layer">▼</button><button type="button" data-l="1" aria-label="Higher layer" title="Higher layer">▲</button><span id="ly-top">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button></div><div class="legend" id="lg-top"></div></div>
-      <div class="view v-front" data-v="front"><span class="vt">Front · from the audience</span><svg id="svg-front"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Towards the audience" title="Towards the audience">◀</button><button type="button" data-l="1" aria-label="Further upstage" title="Further upstage">▶</button><span id="ly-front">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button></div><div class="legend" id="lg-front"></div></div>
+      <div class="view v-top on" data-v="top"><span class="vt">Top · audience at bottom</span><svg id="svg-top"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Lower layer" title="Lower layer">▼</button><button type="button" data-l="1" aria-label="Higher layer" title="Higher layer">▲</button><span id="ly-top">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button><button type="button" data-z="max" class="zmax" aria-label="Full size" title="Full size (Esc to restore)">⛶</button></div><div class="legend" id="lg-top"></div></div>
+      <div class="view v-front" data-v="front"><span class="vt">Front · from the audience</span><svg id="svg-front"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Towards the audience" title="Towards the audience">◀</button><button type="button" data-l="1" aria-label="Further upstage" title="Further upstage">▶</button><span id="ly-front">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button><button type="button" data-z="max" class="zmax" aria-label="Full size" title="Full size (Esc to restore)">⛶</button></div><div class="legend" id="lg-front"></div></div>
       <div id="cablebar" hidden>
         <select id="cb-kind" aria-label="Cable type"><option value="dmx">DMX</option><option value="powercon">Power (powerCON)</option><option value="true1">Power (TRUE1)</option><option value="ethercon">Data (etherCON)</option><option value="sdi">SDI</option></select>
         <span class="hint" id="cb-hint"></span>
@@ -176,7 +180,7 @@
         <button type="button" class="primary" id="cb-done">Done</button>
       </div>
       <div id="selbar" hidden><span class="nm" id="sb-name"></span><button type="button" id="sb-rl" title="Turn 90° left (R = 15°)" aria-label="Turn left">⟲</button><button type="button" id="sb-rr" title="Turn 90° right (Shift+R = 15°)" aria-label="Turn right">⟳</button><button type="button" id="sb-dup">Duplicate</button><button type="button" class="danger" id="sb-del">Remove</button><button type="button" id="sb-done" aria-label="Deselect">Done</button></div>
-      <div class="view v-side" data-v="side"><span class="vt">Side · audience on the left</span><svg id="svg-side"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Towards stage left" title="Towards stage left">◀</button><button type="button" data-l="1" aria-label="Towards stage right" title="Towards stage right">▶</button><span id="ly-side">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button></div><div class="legend" id="lg-side"></div></div>
+      <div class="view v-side" data-v="side"><span class="vt">Side · audience on the left</span><svg id="svg-side"></svg><div class="layer"><button type="button" data-l="-1" aria-label="Towards stage left" title="Towards stage left">◀</button><button type="button" data-l="1" aria-label="Towards stage right" title="Towards stage right">▶</button><span id="ly-side">All</span></div><div class="zoom"><button type="button" data-z="in" aria-label="Zoom in">+</button><button type="button" data-z="out" aria-label="Zoom out">−</button><button type="button" data-z="fit" aria-label="Fit">⤢</button><button type="button" data-z="max" class="zmax" aria-label="Full size" title="Full size (Esc to restore)">⛶</button></div><div class="legend" id="lg-side"></div></div>
     </section>
     <aside class="right" id="inspector"></aside>
   </main>
@@ -824,6 +828,7 @@
     });
     svg.parentNode.querySelector('.zoom').addEventListener('click', function (ev) {
       var z = ev.target.getAttribute('data-z'); if (!z) return;
+      if (z === 'max') { toggleMax(name); return; }
       if (z === 'fit') { ZV[name].k = 1; ZV[name].c = null; applyZoom(name); } else zoomAt(name, z === 'in' ? 1.5 : 1 / 1.5, ZV[name].c);
     });
     svg.addEventListener('pointerdown', function (ev) {
@@ -1413,6 +1418,19 @@
     b.onclick = function () { Array.prototype.forEach.call(document.querySelectorAll('#views .view'), function (v) { v.classList.toggle('on', v.getAttribute('data-v') === b.getAttribute('data-v')); }); };
   });
   window.addEventListener('resize', function () { if (S.stage) Object.keys(VIEWS).forEach(renderView); });
+  // full-size a single view; same button (or Esc) puts it back
+  function toggleMax(name) {
+    var box = $('views'), v = box.querySelector('.view[data-v="' + name + '"]'), on = !v.classList.contains('max');
+    Array.prototype.forEach.call(box.querySelectorAll('.view'), function (x) { x.classList.remove('max'); });
+    box.classList.toggle('max', on); if (on) v.classList.add('max');
+    if (!on) { // mobile: keep showing the view you were on
+      Array.prototype.forEach.call(box.querySelectorAll('.view'), function (x) { x.classList.toggle('on', x.getAttribute('data-v') === name); });
+    }
+    if (S.stage) Object.keys(VIEWS).forEach(renderView);
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && $('views').classList.contains('max') && !S.sel && !S.armed) { var m = $('views').querySelector('.view.max'); if (m) toggleMax(m.getAttribute('data-v')); }
+  }, true);
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (S.stage) render(); });
 
   // ---------------- start ----------------
