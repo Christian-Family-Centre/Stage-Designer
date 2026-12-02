@@ -610,13 +610,15 @@
     }
 
     // fixtures (draw selected last)
-    var list = S.placements.slice().sort(function (p, q) { return (p.id === S.sel) - (q.id === S.sel); });
+    // far-to-near so nearer fixtures cover the ones behind them; selected one always on top
+    var depth = name === 'front' ? function (p) { return -world(p)[1]; } : name === 'side' ? function (p) { return world(p)[0]; } : function (p) { return world(p)[2]; };
+    var list = S.placements.slice().sort(function (p, q) { return ((p.id === S.sel) - (q.id === S.sel)) || (depth(p) - depth(q)); });
     list.forEach(function (p) {
       var ft = ftype(p.fixture_type_id), d = foot(p), base = dims(ft), c = world(p), sz = V.size(d), sel = p.id === S.sel, yaw = yawOf(p);
       var noStock = !p.stock_item_id; if (CM.on && CM.anchor && CM.anchor.pid === p.id) sel = true;
       var pact = rigActiveAll(rigById(p.rig_position_id)) || p.id === S.sel;
       var g = svgEl('g', { 'data-pid': p.id, style: 'cursor:move' + (pact ? '' : ';pointer-events:none'), opacity: pact ? 1 : 0.2 });
-      var look = { fill: catCol(ft), 'fill-opacity': sel ? 0.7 : 0.45, stroke: sel ? C('--ink') : (noStock ? C('--bad-ink') : catCol(ft)),
+      var angled = false, labW = sz[0], look = { fill: catCol(ft), 'fill-opacity': sel ? 0.7 : 0.45, stroke: sel ? C('--ink') : (noStock ? C('--bad-ink') : catCol(ft)),
         'stroke-width': sel ? 3 : 1.5, 'stroke-dasharray': d.known ? '' : '3 3', 'vector-effect': 'non-scaling-stroke' };
       if (name === 'top') {
         // true footprint, turned to its yaw, with a notch on the front face
@@ -626,9 +628,29 @@
         body.appendChild(svgEl('polygon', { points: [[cx - s, cy + base.d / 2 - s * 0.9], [cx + s, cy + base.d / 2 - s * 0.9], [cx, cy + base.d / 2]].map(function (v) { return v[0].toFixed(3) + ',' + v[1].toFixed(3); }).join(' '), fill: C('--ink'), opacity: 0.55, 'pointer-events': 'none' }));
         g.appendChild(body);
       } else {
-        g.appendChild(svgEl('rect', Object.assign({ x: c[V.a] - sz[0] / 2, y: -(c[V.b] + sz[1] / 2), width: sz[0], height: sz[1], rx: Math.min(sz[0], sz[1]) * 0.15 }, look)));
+        var ym = ((yaw % 90) + 90) % 90; labW = sz[0];
+        if (ym > 1 && ym < 89) { angled = true;
+          // turned at an angle: draw the faces you can actually see from this side, front face solid, sides shaded
+          var th = yaw * Math.PI / 180, ux = [Math.cos(th), Math.sin(th)], fv = [Math.sin(th), -Math.cos(th)], hw = base.w / 2, hd = base.d / 2;
+          var eye = name === 'front' ? [0, -1] : [1, 0];   // front view looks from the audience, side view from stage right
+          var faces = [
+            { n: fv, a: [c[0] + fv[0] * hd - ux[0] * hw, c[1] + fv[1] * hd - ux[1] * hw], b: [c[0] + fv[0] * hd + ux[0] * hw, c[1] + fv[1] * hd + ux[1] * hw], main: true },
+            { n: [-fv[0], -fv[1]], a: [c[0] - fv[0] * hd - ux[0] * hw, c[1] - fv[1] * hd - ux[1] * hw], b: [c[0] - fv[0] * hd + ux[0] * hw, c[1] - fv[1] * hd + ux[1] * hw], main: true },
+            { n: ux, a: [c[0] + ux[0] * hw - fv[0] * hd, c[1] + ux[1] * hw - fv[1] * hd], b: [c[0] + ux[0] * hw + fv[0] * hd, c[1] + ux[1] * hw + fv[1] * hd] },
+            { n: [-ux[0], -ux[1]], a: [c[0] - ux[0] * hw - fv[0] * hd, c[1] - ux[1] * hw - fv[1] * hd], b: [c[0] - ux[0] * hw + fv[0] * hd, c[1] - ux[1] * hw + fv[1] * hd] }
+          ];
+          faces.forEach(function (fc) {
+            if (fc.n[0] * eye[0] + fc.n[1] * eye[1] <= 0.01) return;
+            var p1 = fc.a[V.a], p2 = fc.b[V.a], x0 = Math.min(p1, p2), wd = Math.abs(p2 - p1);
+            var st = Object.assign({}, look, { x: x0, y: -(c[2] + base.h / 2), width: wd, height: base.h });
+            if (!fc.main) { st['fill-opacity'] = 0.18; st['stroke-width'] = 1; } else labW = wd;
+            g.appendChild(svgEl('rect', st));
+          });
+        } else {
+          g.appendChild(svgEl('rect', Object.assign({ x: c[V.a] - sz[0] / 2, y: -(c[V.b] + sz[1] / 2), width: sz[0], height: sz[1], rx: Math.min(sz[0], sz[1]) * 0.15 }, look)));
+        }
       }
-      if (name === 'top' || sz[0] > 0.25) g.appendChild(svgEl('text', { x: c[V.a], y: -(c[V.b]) + fs * 0.3, 'font-size': fs * 0.7, 'text-anchor': 'middle', fill: C('--ink'), 'pointer-events': 'none' }, p.label || shortName(ft)));
+      if (name === 'top' || labW > (angled ? Math.max(0.25, fs * 3) : 0.25)) g.appendChild(svgEl('text', { x: c[V.a], y: -(c[V.b]) + fs * 0.3, 'font-size': fs * 0.7, 'text-anchor': 'middle', fill: C('--ink'), 'pointer-events': 'none' }, p.label || shortName(ft)));
       svg.appendChild(g);
       // rotate handle (top view, selected, editable)
       if (name === 'top' && p.id === S.sel && D.me.role !== 'viewer' && !CM.on) {
