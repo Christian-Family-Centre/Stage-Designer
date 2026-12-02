@@ -415,6 +415,17 @@
     }
     return d;
   }
+  // do two 2D polylines run along the same line for a stretch (parallel, within tol, overlapping)?
+  function sharesRoute(a, b, tol) {
+    for (var i = 1; i < a.length; i++) for (var j = 1; j < b.length; j++) {
+      var p = a[i - 1], q = a[i], r = b[j - 1], t = b[j], ux = q[0] - p[0], uy = q[1] - p[1], L = Math.hypot(ux, uy); if (L < 1e-6) continue; ux /= L; uy /= L;
+      var vx = t[0] - r[0], vy = t[1] - r[1], M = Math.hypot(vx, vy); if (M < 1e-6 || Math.abs(ux * vy - uy * vx) / M > 0.05) continue;   // not parallel
+      if (Math.abs((r[0] - p[0]) * uy - (r[1] - p[1]) * ux) > tol) continue;                                                         // too far apart
+      var s0 = (r[0] - p[0]) * ux + (r[1] - p[1]) * uy, s1 = (t[0] - p[0]) * ux + (t[1] - p[1]) * uy;
+      if (Math.min(L, Math.max(s0, s1)) - Math.max(0, Math.min(s0, s1)) > 0.05) return true;                                          // overlap
+    }
+    return false;
+  }
   function cableLen(c) {
     if (c.notes === 'manual' && c.length_m != null) return num(c.length_m);
     var r = routeCable(c); if (!r) return 0;
@@ -648,29 +659,6 @@
       svg.appendChild(grp);
     });
 
-    // cable runs — wiring-diagram style: each type in its own lane beside the others, and a small hop where one crosses another
-    var laneGap = fs * 0.45, hopR = fs * 0.42, drawn = [];
-    S.cables.map(function (c) { return { c: c, r: routeCable(c) }; }).filter(function (x) { return x.r; })
-      .sort(function (x, y) { return cableLane(x.c.kind) - cableLane(y.c.kind); })   // power first; data hops over it
-      .forEach(function (x) {
-      var c = x.c, r = x.r, k = CABLE[c.kind] || CABLE.other, sel = c.id === S.selCable;
-      var pts2 = offsetLine(r.path.map(function (P) { return [P[V.a], P[V.b]]; }), cableLane(c.kind) * laneGap);
-      var dPath = hopPath(pts2, drawn, hopR);
-      drawn.push(pts2);
-      var g = svgEl('g', { 'data-cid': c.id, style: 'cursor:pointer' });
-      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: 'transparent', 'stroke-width': 14, 'vector-effect': 'non-scaling-stroke' }));
-      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: k.col, 'stroke-width': sel ? 3.5 : 2, 'stroke-dasharray': k.dash, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', opacity: CM.on || sel ? 1 : 0.8 }));
-      if (!c.from_placement_id && c.src_pos) {
-        var sp = c.src_pos, rr = 0.12;
-        g.appendChild(svgEl('rect', { x: sp[V.a] - rr, y: -sp[V.b] - rr, width: 2 * rr, height: 2 * rr, fill: k.col, transform: 'rotate(45 ' + sp[V.a] + ' ' + (-sp[V.b]) + ')' }));
-        g.appendChild(svgEl('text', { x: sp[V.a] + 0.2, y: -sp[V.b] - 0.15, 'font-size': fs * 0.75, fill: k.col }, c.from_label || ''));
-      }
-      svg.appendChild(g);
-    });
-    if (CM.on && CM.anchor && CM.anchor.src) {
-      var ap = CM.anchor.src.pos; svg.appendChild(svgEl('circle', { cx: ap[V.a], cy: -ap[V.b], r: 0.15, fill: 'none', stroke: CABLE[CM.kind].col, 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
-    }
-
     // fixtures (draw selected last)
     // far-to-near so nearer fixtures cover the ones behind them; selected one always on top
     var depth = name === 'front' ? function (p) { return -world(p)[1]; } : name === 'side' ? function (p) { return world(p)[0]; } : function (p) { return world(p)[2]; };
@@ -750,6 +738,31 @@
         }
       }
     });
+
+    // cable runs — wiring-diagram style: each type in its own lane beside the others, and a small hop where one crosses another
+    var laneGap = fs * 0.45, hopR = fs * 0.42, drawn = [];
+    var runs = S.cables.map(function (c) { var r = routeCable(c); return r && { c: c, raw: offsetLine(r.path.map(function (P) { return [P[V.a], P[V.b]]; }), 0) }; }).filter(Boolean);
+    runs.forEach(function (x) { x.shared = runs.some(function (y) { return y !== x && y.c.kind !== x.c.kind && sharesRoute(x.raw, y.raw, laneGap * 2); }); });
+    var ends = function (c) { return [c.from_placement_id, c.to_placement_id].filter(Boolean); };
+    runs.sort(function (x, y) { return cableLane(x.c.kind) - cableLane(y.c.kind); })   // power first; data hops over it
+      .forEach(function (x) {
+      var c = x.c, k = CABLE[c.kind] || CABLE.other, sel = c.id === S.selCable, myEnds = ends(c);
+      var pts2 = x.shared ? offsetLine(x.raw, cableLane(c.kind) * laneGap) : x.raw;
+      var dPath = hopPath(pts2, drawn.filter(function (o) { return !o.ends.some(function (e) { return myEnds.indexOf(e) >= 0; }); }).map(function (o) { return o.pts; }), hopR);
+      drawn.push({ pts: pts2, ends: myEnds });
+      var g = svgEl('g', { 'data-cid': c.id, style: 'cursor:pointer' });
+      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: 'transparent', 'stroke-width': 9, 'vector-effect': 'non-scaling-stroke' }));
+      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: k.col, 'stroke-width': sel ? 3.5 : 2, 'stroke-dasharray': k.dash, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', opacity: CM.on || sel ? 1 : 0.8 }));
+      if (!c.from_placement_id && c.src_pos) {
+        var sp = c.src_pos, rr = 0.12;
+        g.appendChild(svgEl('rect', { x: sp[V.a] - rr, y: -sp[V.b] - rr, width: 2 * rr, height: 2 * rr, fill: k.col, transform: 'rotate(45 ' + sp[V.a] + ' ' + (-sp[V.b]) + ')' }));
+        g.appendChild(svgEl('text', { x: sp[V.a] + 0.2, y: -sp[V.b] - 0.15, 'font-size': fs * 0.75, fill: k.col }, c.from_label || ''));
+      }
+      svg.appendChild(g);
+    });
+    if (CM.on && CM.anchor && CM.anchor.src) {
+      var ap = CM.anchor.src.pos; svg.appendChild(svgEl('circle', { cx: ap[V.a], cy: -ap[V.b], r: 0.15, fill: 'none', stroke: CABLE[CM.kind].col, 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
+    }
   }
 
   function setTilt(p, deg) {
@@ -1021,9 +1034,12 @@
       if (th0 && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: th0.getAttribute('data-tilt'), tilt: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
       var rh = ev.target.closest('[data-rot]');
       if (rh && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: rh.getAttribute('data-rot'), rot: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
-      var fx = ev.target.closest('[data-pid]');
+      var under = document.elementsFromPoint ? document.elementsFromPoint(ev.clientX, ev.clientY) : [ev.target];
+      var fxEl = null, cbEl = null; under.forEach(function (el) { if (!fxEl && el.closest && el.closest('[data-pid]')) fxEl = el.closest('[data-pid]'); if (!cbEl && el.closest && el.closest('[data-cid]')) cbEl = el.closest('[data-cid]'); });
+      var fx = fxEl;
       if (CM.on && canEdit) { cableTap(name, q, fx ? fx.getAttribute('data-pid') : null); return; }
-      var cb = ev.target.closest('[data-cid]');
+      var cb = cbEl;
+      if (cb && fx && fx.getAttribute('data-pid') === S.sel && !S.multi.length && !(ev.ctrlKey || ev.metaKey)) fx = null;   // second click on a selected fixture picks the cable on top of it
       if (cb && !fx) { S.selCable = cb.getAttribute('data-cid'); S.sel = null; S.multi = []; S.armed = null; render(); return; }
       S.selCable = null;
       if (fx) {
@@ -1177,6 +1193,9 @@
 
   // keyboard nudge
   document.addEventListener('keydown', function (e) {
+    if (S.selCable && !S.sel && (e.key === 'Delete' || e.key === 'Backspace') && !$('app').hidden && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && D.me.role !== 'viewer') {
+      S.cables = S.cables.filter(function (x) { return x.id !== S.selCable; }); S.selCable = null; S.dirty = true; render(); e.preventDefault(); return;
+    }
     if (!S.sel || $('app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || D.me.role === 'viewer') return;
     var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); e.preventDefault(); return; }
@@ -1265,7 +1284,7 @@
       box.innerHTML = '<h2>' + esc(S.layout.name) + '</h2><p class="muted">' + S.placements.length + ' fixtures · ' + kg.toFixed(1) + ' kg rigged</p>' +
         (D.me.role !== 'viewer' && S.placements.length ? '<div class="row"><button type="button" id="b-autopatch">Auto-patch</button></div>' : '') +
         '<h2>Cable gear</h2>' + gearHtml() +
-        (S.armed ? '<p class="note ok">Placing <b>' + esc(ftype(S.armed).model) + '</b> — tap a rigging position. Esc to stop.</p>' : '<p class="muted">Tap a fixture to edit it.</p>') +
+        (S.armed ? '<p class="note ok">Placing <b>' + esc(ftype(S.armed).model) + '</b> — tap a rigging position. Esc to stop.</p>' : '<p class="muted">Tap a fixture to edit it. Tap a cable to edit or remove it — if it runs over a fixture, tap that fixture a second time.</p>') +
         '<h2>Placed fixtures</h2>' + (S.placements.length ? '' : '<p class="muted">None yet.</p>') + S.stage.rig_positions.map(function (rg) {
           var n = S.placements.filter(function (q) { return q.rig_position_id === rg.id; })
             .sort(function (a, b) { return ((num(a.offset_m) || 0) - (num(b.offset_m) || 0)) || ((num(a.offset2_m) || 0) - (num(b.offset2_m) || 0)); });
