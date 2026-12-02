@@ -63,6 +63,8 @@
   .view svg { width:100%; height:100%; display:block; touch-action:none; user-select:none; }
   #tabs { display:none; }
   #views { position:relative; }
+  .view svg .flab { opacity:0; transition:opacity .08s; }
+  .view svg .fx:hover .flab, .view svg .fx.sel .flab { opacity:1; }
   #views.max .view { display:none; }
   #views.max .view.max { display:block; grid-column:1 / -1; grid-row:1 / -1; }
   #views.max #tabs { display:none !important; }
@@ -200,7 +202,7 @@
   var key = null, pin = null, hiddenAt = null;
   var D = null;          // bootstrap data
   var stock = [];        // stock items
-  var S = { stage: null, layout: null, placements: [], cables: [], sel: null, armed: null, dirty: false, view: 'top' };
+  var S = { stage: null, layout: null, placements: [], cables: [], sel: null, multi: [], ignore: null, armed: null, dirty: false, view: 'top' };
 
   function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -466,6 +468,13 @@
   // map world (a,b) to svg coords: X = a, Y = -b
   function P(a, b) { return a.toFixed(3) + ',' + (-b).toFixed(3); }
 
+  // multi-select: S.sel is the main one, S.multi holds the rest (Ctrl/Cmd+click)
+  function selIds() { if (!S.sel) return []; var ids = [S.sel].concat(S.multi.filter(function (i) { return i !== S.sel; })); return ids.filter(function (i) { return S.placements.some(function (p) { return p.id === i; }); }); }
+  function inSel(id) { return id === S.sel || (S.sel && S.multi.indexOf(id) >= 0); }
+  function selGroup() { var ids = selIds(); return S.placements.filter(function (p) { return ids.indexOf(p.id) >= 0; }); }
+  function ignoreSet(list) { var o = {}; list.forEach(function (p) { o[p.id] = true; }); return o; }
+  function snapState(list) { return list.map(function (p) { return { p: p, v: [p.offset_m, p.offset2_m, p.offset3_m, p.rotation_deg] }; }); }
+  function restoreState(st) { st.forEach(function (x) { x.p.offset_m = x.v[0]; x.p.offset2_m = x.v[1]; x.p.offset3_m = x.v[2]; x.p.rotation_deg = x.v[3]; }); }
   function render() { if (S.stage && S.cables.length) refreshCables(); renderCablebar(); renderPalette(); renderInspector(); renderWarnings(); Object.keys(VIEWS).forEach(renderView); renderSelbar(); $('dirty').hidden = !S.dirty; }
   function renderCablebar() {
     $('cablebar').hidden = !CM.on; $('b-cables').classList.toggle('on', CM.on);
@@ -474,7 +483,7 @@
   function renderSelbar() {
     var p = S.placements.find(function (x) { return x.id === S.sel; }), bar = $('selbar');
     bar.hidden = !p || CM.on; if (!p || CM.on) return;
-    $('sb-name').textContent = p.label || ftype(p.fixture_type_id).model;
+    $('sb-name').textContent = S.multi.length ? selIds().length + ' selected' : (p.label || ftype(p.fixture_type_id).model);
     var ro = D.me.role === 'viewer'; $('sb-dup').hidden = ro; $('sb-del').hidden = ro; $('sb-rl').hidden = ro; $('sb-rr').hidden = ro;
   }
 
@@ -614,10 +623,10 @@
     var depth = name === 'front' ? function (p) { return -world(p)[1]; } : name === 'side' ? function (p) { return world(p)[0]; } : function (p) { return world(p)[2]; };
     var list = S.placements.slice().sort(function (p, q) { return ((p.id === S.sel) - (q.id === S.sel)) || (depth(p) - depth(q)); });
     list.forEach(function (p) {
-      var ft = ftype(p.fixture_type_id), d = foot(p), base = dims(ft), c = world(p), sz = V.size(d), sel = p.id === S.sel, yaw = yawOf(p);
+      var ft = ftype(p.fixture_type_id), d = foot(p), base = dims(ft), c = world(p), sz = V.size(d), sel = inSel(p.id), yaw = yawOf(p);
       var noStock = !p.stock_item_id; if (CM.on && CM.anchor && CM.anchor.pid === p.id) sel = true;
       var pact = rigActiveAll(rigById(p.rig_position_id)) || p.id === S.sel;
-      var g = svgEl('g', { 'data-pid': p.id, style: 'cursor:move' + (pact ? '' : ';pointer-events:none'), opacity: pact ? 1 : 0.2 });
+      var g = svgEl('g', { 'data-pid': p.id, 'class': 'fx' + (sel ? ' sel' : ''), style: 'cursor:move' + (pact ? '' : ';pointer-events:none'), opacity: pact ? 1 : 0.2 });
       var angled = false, labW = sz[0], look = { fill: catCol(ft), 'fill-opacity': sel ? 0.7 : 0.45, stroke: sel ? C('--ink') : (noStock ? C('--bad-ink') : catCol(ft)),
         'stroke-width': sel ? 3 : 1.5, 'stroke-dasharray': d.known ? '' : '3 3', 'vector-effect': 'non-scaling-stroke' };
       if (name === 'top') {
@@ -650,10 +659,10 @@
           g.appendChild(svgEl('rect', Object.assign({ x: c[V.a] - sz[0] / 2, y: -(c[V.b] + sz[1] / 2), width: sz[0], height: sz[1], rx: Math.min(sz[0], sz[1]) * 0.15 }, look)));
         }
       }
-      if (name === 'top' || labW > (angled ? Math.max(0.25, fs * 3) : 0.25)) g.appendChild(svgEl('text', { x: c[V.a], y: -(c[V.b]) + fs * 0.3, 'font-size': fs * 0.7, 'text-anchor': 'middle', fill: C('--ink'), 'pointer-events': 'none' }, p.label || shortName(ft)));
+      g.appendChild(svgEl('text', { 'class': 'flab', x: c[V.a], y: -(c[V.b] + sz[1] / 2) - fs * 0.35, 'font-size': fs * 0.75, 'text-anchor': 'middle', fill: C('--ink'), stroke: C('--bg'), 'stroke-width': fs * 0.18, 'paint-order': 'stroke', 'pointer-events': 'none' }, p.label || shortName(ft)));   // shown on hover / when selected
       svg.appendChild(g);
       // rotate handle (top view, selected, editable)
-      if (name === 'top' && p.id === S.sel && D.me.role !== 'viewer' && !CM.on) {
+      if (name === 'top' && p.id === S.sel && !S.multi.length && D.me.role !== 'viewer' && !CM.on) {
         var a = yaw * Math.PI / 180, f = [Math.sin(a), -Math.cos(a)], reach = Math.max(base.w, base.d) / 2 + 0.35;
         var hx = c[0] + f[0] * reach, hy = c[1] + f[1] * reach, hr = Math.max(0.09, fs * 0.55);
         var hg = svgEl('g', { 'data-rot': p.id, style: 'cursor:grab' });
@@ -666,6 +675,27 @@
     });
   }
 
+  function groupDragStep(name, lead, q, fine) {
+    var grp = selGroup(), st = snapState(grp), rg = rigById(lead.rig_position_id), want = toParams(name, rg, q, lead); if (!want) return;
+    S.ignore = ignoreSet(grp);
+    var w0 = world(lead), o0 = [num(lead.offset_m) || 0, num(lead.offset2_m) || 0, num(lead.offset3_m) || 0];
+    var res = resolve(lead, rg, want, fine), okAll = !!res;
+    if (res) {
+      applyRes(lead, res);
+      var w1 = world(lead), dW = [w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]], dP = [(num(res.t) || 0) - o0[0], (num(res.t2) || 0) - o0[1], (num(res.t3) || 0) - o0[2]];
+      if (Math.hypot(dW[0], dW[1], dW[2]) < 1e-4) { S.ignore = null; return; }
+      okAll = grp.every(function (m) {
+        if (m === lead) return true;
+        var mr = rigById(m.rig_position_id), w;
+        if (m.rig_position_id === lead.rig_position_id) w = { t: (num(m.offset_m) || 0) + dP[0], t2: m.offset2_m == null ? null : num(m.offset2_m) + dP[1], t3: (num(m.offset3_m) || 0) + dP[2] };
+        else { var c = world(m); w = paramsFromWorld(mr, [c[0] + dW[0], c[1] + dW[1], c[2] + dW[2]]); if (rigGeo(mr).kind === 'line' && m.offset2_m != null) w.t2 = num(m.offset2_m) - (isPanel(m) ? dW[2] : 0); }
+        var r = resolve(m, mr, w, true); if (!r) return false; applyRes(m, r); return true;
+      });
+    }
+    S.ignore = null;
+    if (!okAll) { restoreState(st); return; }
+    drag.moved = true; S.dirty = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false;
+  }
   // rotate a placement; keeps it legal on its plane, or refuses
   function setRotation(p, deg) {
     var old = p.rotation_deg, rg = rigById(p.rig_position_id);
@@ -676,8 +706,10 @@
     applyRes(p, res); S.dirty = true; return true;
   }
   function rotateSel(by) {
-    var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p || D.me.role === 'viewer') return;
-    if (!setRotation(p, rotOf(p) + by)) flash('No room to turn it there — it would clash or hang off the end.');
+    var grp = selGroup(); if (!grp.length || D.me.role === 'viewer') return;
+    var st = snapState(grp); S.ignore = grp.length > 1 ? ignoreSet(grp) : null;
+    var ok = grp.every(function (p) { return setRotation(p, rotOf(p) + by); }); S.ignore = null;
+    if (!ok) { restoreState(st); flash('No room to turn ' + (grp.length > 1 ? 'them' : 'it') + ' there — it would clash or hang off the end.'); }
     refreshCables(); render();
   }
   // plane params that keep a fixture near where it already is (used when moving it to another plane)
@@ -762,7 +794,7 @@
   // snap + clearance resolution; returns {t,t2} or null if no legal spot
   function resolve(p, rg, want, fine) {
     var g = rigGeo(rg), ft = ftype(p.fixture_type_id), d = dims(ft), clr = num(rg.clearance_m) || 0.1;
-    var others = S.placements.filter(function (o) { return o.id !== p.id && o.rig_position_id === rg.id; });
+    var others = S.placements.filter(function (o) { return o.id !== p.id && o.rig_position_id === rg.id && !(S.ignore && S.ignore[o.id]); });
     var step = fine ? 0.01 : GRID, snap = function (v) { return Math.round(v / step) * step; };
     if (g.kind === 'point') return { t: 0, t2: null };
     if (g.kind === 'free') {
@@ -886,11 +918,19 @@
       var fx = ev.target.closest('[data-pid]');
       if (CM.on && canEdit) { cableTap(name, q, fx ? fx.getAttribute('data-pid') : null); return; }
       var cb = ev.target.closest('[data-cid]');
-      if (cb && !fx) { S.selCable = cb.getAttribute('data-cid'); S.sel = null; S.armed = null; render(); return; }
+      if (cb && !fx) { S.selCable = cb.getAttribute('data-cid'); S.sel = null; S.multi = []; S.armed = null; render(); return; }
       S.selCable = null;
       if (fx) {
-        S.sel = fx.getAttribute('data-pid'); S.armed = null;
-        if (canEdit) { drag = { name: name, svg: svg, pid: S.sel, moved: false }; svg.setPointerCapture(ev.pointerId); }
+        var hit = fx.getAttribute('data-pid'); S.armed = null;
+        if (ev.ctrlKey || ev.metaKey) {
+          if (inSel(hit)) {   // take it out of the group
+            var rest = selIds().filter(function (i) { return i !== hit; }); S.sel = rest[0] || null; S.multi = rest.slice(1);
+            render(); return;
+          }
+          if (S.sel) S.multi = selIds(); S.sel = hit;
+        } else if (!inSel(hit)) { S.sel = hit; S.multi = []; }
+        else S.sel = hit;   // clicked a member: keep the group, make it the lead
+        if (canEdit) { drag = { name: name, svg: svg, pid: S.sel, moved: false, group: S.multi.length > 0 }; svg.setPointerCapture(ev.pointerId); }
         render(); return;
       }
       if (S.armed && canEdit) { placeAt(name, q); return; }
@@ -918,7 +958,7 @@
     var endPtr = function (ev) {
       delete ptrs[ev.pointerId];
       if (pinch) { if (Object.keys(ptrs).length < 2) pinch = null; pan = null; return; }
-      if (pan) { var tapped = !pan.moved; pan = null; if (tapped && ev.type === 'pointerup') { S.sel = null; render(); } }
+      if (pan) { var tapped = !pan.moved; pan = null; if (tapped && ev.type === 'pointerup') { S.sel = null; S.multi = []; render(); } }
     };
     svg.addEventListener('pointerup', endPtr); svg.addEventListener('pointercancel', endPtr);
     svg.addEventListener('pointermove', function (ev) {
@@ -932,6 +972,7 @@
         if (Math.abs(normDeg(rel - rotOf(p))) > 0.05 && setRotation(p, rel)) { drag.moved = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
         return;
       }
+      if (drag.group) { groupDragStep(name, p, svgPoint(svg, ev), ev.shiftKey); return; }
       var rg = rigById(p.rig_position_id), q = svgPoint(svg, ev), tgt = dragTarget(name, p, q, svg), res = null;
       if (tgt && tgt.id !== rg.id) {
         // hop to another plane (truss, floor, wall) or out into free space
@@ -1011,7 +1052,7 @@
     if (!res) { flash("No room there — it would clash with something already on " + best.rg.name + '.'); return; }
     applyRes(p, res);
     assignStock(p);
-    S.placements.push(p); S.sel = p.id; S.dirty = true; render();
+    S.placements.push(p); S.sel = p.id; S.multi = []; S.dirty = true; render();
   }
   function usedStock() { var u = {}; S.placements.forEach(function (p) { if (p.stock_item_id) u[p.stock_item_id] = p.id; }); return u; }
   function assignStock(p) {
@@ -1026,17 +1067,23 @@
     if (!S.sel || $('app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || D.me.role === 'viewer') return;
     var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); e.preventDefault(); return; }
-    if (e.key === 'Escape') { S.sel = null; S.armed = null; S.selCable = null; render(); return; }
+    if (e.key === 'Escape') { S.sel = null; S.multi = []; S.armed = null; S.selCable = null; render(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); $('sb-dup').click(); return; }
     if (e.key === 'r' || e.key === 'R') { rotateSel(e.shiftKey ? -15 : 15); e.preventDefault(); return; }
     var step = e.shiftKey ? 0.01 : GRID, dt = 0, dt2 = 0, dt3 = 0;
     if (e.key === 'ArrowRight') dt = step; else if (e.key === 'ArrowLeft') dt = -step;
     else if (e.key === 'ArrowUp') dt2 = step; else if (e.key === 'ArrowDown') dt2 = -step;
     else if (e.key === 'PageUp' || e.key === 'PageDown') { if (rigGeo(rigById(p.rig_position_id)).kind !== 'free') return; dt3 = e.key === 'PageUp' ? step : -step; } else return;
     e.preventDefault();
-    var rg = rigById(p.rig_position_id), g = rigGeo(rg);
-    if (g.kind === 'line' && !dt) dt = dt2, dt2 = 0;
-    var res = resolve(p, rg, { t: (num(p.offset_m) || 0) + dt, t2: p.offset2_m == null ? null : num(p.offset2_m) + dt2, t3: (num(p.offset3_m) || 0) + dt3 }, true);
-    if (res) { applyRes(p, res); S.dirty = true; render(); }
+    var grp = selGroup(), st = snapState(grp); S.ignore = grp.length > 1 ? ignoreSet(grp) : null;
+    var ok = grp.every(function (m) {
+      var rg = rigById(m.rig_position_id), g = rigGeo(rg), a = dt, b = dt2;
+      if (g.kind === 'line' && !a) { a = b; b = 0; }
+      var res = resolve(m, rg, { t: (num(m.offset_m) || 0) + a, t2: m.offset2_m == null ? null : num(m.offset2_m) + b, t3: (num(m.offset3_m) || 0) + dt3 }, true);
+      if (!res) return false; applyRes(m, res); return true;
+    });
+    S.ignore = null;
+    if (!ok) restoreState(st); else { S.dirty = true; render(); }
   });
 
   // ---------------- palette ----------------
@@ -1050,7 +1097,7 @@
       b.innerHTML = '<span><i class="sw" style="background:' + catCol(ft) + '"></i>' + esc(ft.model) + '<small>' + esc((ft.manufacturer || '') + (ft.width_m == null ? ' · size TBC' : '')) + '</small></span>' +
         '<span class="cnt' + (over ? ' over' : '') + '">' + n + ' / ' + ft.in_service + '</span>';
       b.title = n + ' placed · ' + ft.in_service + ' working · ' + ft.total + ' owned';
-      b.onclick = function () { if (D.me.role === 'viewer') return; S.armed = S.armed === ft.id ? null : ft.id; S.sel = null; render(); };
+      b.onclick = function () { if (D.me.role === 'viewer') return; S.armed = S.armed === ft.id ? null : ft.id; S.sel = null; S.multi = []; render(); };
       box.appendChild(b);
     });
   }
@@ -1088,6 +1135,16 @@
     var box = $('inspector'), p = S.placements.find(function (x) { return x.id === S.sel; });
     var cs = S.cables.find(function (x) { return x.id === S.selCable; });
     if (cs && S.layout) { renderCableInspector(box, cs); return; }
+    if (p && S.multi.length && S.layout) {
+      var grp = selGroup(), ro = D.me.role === 'viewer';
+      box.innerHTML = '<h2>' + grp.length + ' fixtures selected</h2><p class="muted">Ctrl/Cmd+click to add or remove. Drag any of them to move the lot; arrow keys and R work on all of them.</p><ul class="plist">' +
+        grp.map(function (m) { return '<li>' + esc(m.label || ftype(m.fixture_type_id).model) + ' <span class="muted">· ' + esc(rigById(m.rig_position_id).name) + '</span></li>'; }).join('') + '</ul>' +
+        (ro ? '' : '<div class="row"><button type="button" id="g-rl">⟲ 90°</button><button type="button" id="g-rr">⟳ 90°</button><button type="button" id="g-dup">Duplicate</button><button type="button" class="danger" id="g-del">Remove all</button></div>') +
+        '<div class="row"><button type="button" id="g-clear">Clear selection</button></div>';
+      if (!ro) { $('g-rl').onclick = function () { rotateSel(90); }; $('g-rr').onclick = function () { rotateSel(-90); }; $('g-dup').onclick = dupGroup; $('g-del').onclick = removeSel; }
+      $('g-clear').onclick = function () { S.sel = null; S.multi = []; render(); };
+      return;
+    }
     if (!S.layout) { box.innerHTML = '<h2>Start</h2><p class="muted">Pick a layout above, or make a new one.</p>'; return; }
     if (!p) {
       var kg = 0; S.placements.forEach(function (q) { kg += num(ftype(q.fixture_type_id).weight_kg) || 0; });
@@ -1108,7 +1165,7 @@
       box.insertAdjacentHTML('beforeend', roomHtml());
       wireRoom();
       if ($('b-autopatch')) $('b-autopatch').onclick = autoPatch;
-      Array.prototype.forEach.call(box.querySelectorAll('[data-pick]'), function (li) { li.onclick = function () { S.sel = li.getAttribute('data-pick'); S.armed = null; render(); }; });
+      Array.prototype.forEach.call(box.querySelectorAll('[data-pick]'), function (li) { li.onclick = function () { S.sel = li.getAttribute('data-pick'); S.multi = []; S.armed = null; render(); }; });
       return;
     }
     var ft = ftype(p.fixture_type_id), rg = rigById(p.rig_position_id), g = rigGeo(rg), d = dims(ft), used = usedStock(), ro = D.me.role === 'viewer' ? ' disabled' : '';
@@ -1175,7 +1232,7 @@
       var q = JSON.parse(JSON.stringify(p)); q.id = uuid(); q.label = null;
       var res = resolve(q, rg, { t: (num(p.offset_m) || 0) + extentAlongSafe(p, g) + 0.1, t2: p.offset2_m, t3: num(p.offset3_m) }, false);
       if (!res) { flash('No room for another on ' + rg.name + '.'); return; }
-      applyRes(q, res); assignStock(q); S.placements.push(q); S.sel = q.id; upd();
+      applyRes(q, res); assignStock(q); S.placements.push(q); S.sel = q.id; S.multi = []; upd();
     };
   }
   // ---------------- room (walls + floor off the deck) ----------------
@@ -1225,16 +1282,17 @@
   function extentAlongSafe(p, g) { return g.kind === 'line' ? extentAlong(p, g) : dims(ftype(p.fixture_type_id)).w; }
   var lastRemoved = null;
   function removeSel() {
-    var id = S.sel, p = S.placements.find(function (x) { return x.id === id; }); if (!p) return;
-    lastRemoved = { p: p, cables: S.cables.filter(function (c) { return c.from_placement_id === id || c.to_placement_id === id; }) };
-    S.placements = S.placements.filter(function (x) { return x.id !== id; });
-    S.cables = S.cables.filter(function (c) { return c.from_placement_id !== id && c.to_placement_id !== id; });
-    S.sel = null; S.dirty = true; render();
+    var ids = selIds(); if (!ids.length) return;
+    var gone = S.placements.filter(function (x) { return ids.indexOf(x.id) >= 0; }), hit = function (c) { return ids.indexOf(c.from_placement_id) >= 0 || ids.indexOf(c.to_placement_id) >= 0; };
+    lastRemoved = { ps: gone, cables: S.cables.filter(hit) };
+    S.placements = S.placements.filter(function (x) { return ids.indexOf(x.id) < 0; });
+    S.cables = S.cables.filter(function (c) { return !hit(c); });
+    S.sel = null; S.multi = []; S.dirty = true; render();
     var n = document.createElement('div'); n.className = 'note warn';
-    n.innerHTML = 'Removed ' + esc(p.label || ftype(p.fixture_type_id).model) + '. <button type="button" class="link">Undo</button>';
+    n.innerHTML = 'Removed ' + (gone.length > 1 ? gone.length + ' fixtures' : esc(gone[0].label || ftype(gone[0].fixture_type_id).model)) + '. <button type="button" class="link">Undo</button>';
     n.querySelector('button').onclick = function () {
-      if (!lastRemoved) return; S.placements.push(lastRemoved.p); S.cables = S.cables.concat(lastRemoved.cables);
-      S.sel = lastRemoved.p.id; lastRemoved = null; n.remove(); render();
+      if (!lastRemoved) return; S.placements = S.placements.concat(lastRemoved.ps); S.cables = S.cables.concat(lastRemoved.cables);
+      S.sel = lastRemoved.ps[0].id; S.multi = lastRemoved.ps.slice(1).map(function (x) { return x.id; }); lastRemoved = null; n.remove(); render();
     };
     $('warnbar').prepend(n); setTimeout(function () { n.remove(); }, 8000);
   }
@@ -1242,15 +1300,36 @@
   $('sb-del').onclick = removeSel;
   $('b-cables').onclick = function () {
     if (!S.layout) { flash('Open a layout first.'); return; }
-    CM.on = !CM.on; CM.anchor = null; S.armed = null; S.sel = null; S.selCable = null; render();
+    CM.on = !CM.on; CM.anchor = null; S.armed = null; S.sel = null; S.multi = []; S.selCable = null; render();
   };
   $('cb-kind').onchange = function () { CM.kind = this.value; CM.anchor = null; render(); };
   $('cb-break').onclick = function () { CM.anchor = null; render(); };
   $('cb-done').onclick = function () { CM.on = false; CM.anchor = null; render(); };
-  $('sb-done').onclick = function () { S.sel = null; render(); };
+  $('sb-done').onclick = function () { S.sel = null; S.multi = []; render(); };
   $('sb-rl').onclick = function () { rotateSel(90); };
   $('sb-rr').onclick = function () { rotateSel(-90); };
-  $('sb-dup').onclick = function () { var b = $('i-dup'); if (b) b.click(); };
+  $('sb-dup').onclick = function () { if (S.multi.length) dupGroup(); else { var b = $('i-dup'); if (b) b.click(); } };
+  function dupGroup() {
+    var grp = selGroup(); if (grp.length < 2 || D.me.role === 'viewer') return;
+    var oneRig = grp.every(function (m) { return m.rig_position_id === grp[0].rig_position_id; }), g0 = rigGeo(rigById(grp[0].rig_position_id)), copies = [];
+    var shiftT = 0, shiftW = [0, 0, 0];
+    if (oneRig && g0.kind === 'line') {
+      var lo = Infinity, hi = -Infinity; grp.forEach(function (m) { var t = num(m.offset_m) || 0, e = extentAlong(m, g0) / 2; lo = Math.min(lo, t - e); hi = Math.max(hi, t + e); });
+      shiftT = hi - lo + (grp.every(isPanel) ? 0 : 0.1);
+    } else {
+      var x0 = Infinity, x1 = -Infinity; grp.forEach(function (m) { var c = world(m), f = foot(m); x0 = Math.min(x0, c[0] - f.w / 2); x1 = Math.max(x1, c[0] + f.w / 2); });
+      shiftW = [x1 - x0 + 0.1, 0, 0];
+    }
+    var ok = grp.every(function (m) {
+      var q = JSON.parse(JSON.stringify(m)), rg = rigById(m.rig_position_id), w; q.id = uuid(); q.label = null;
+      if (shiftT) w = { t: (num(m.offset_m) || 0) + shiftT, t2: m.offset2_m, t3: num(m.offset3_m) };
+      else { var c = world(m); w = paramsFromWorld(rg, [c[0] + shiftW[0], c[1] + shiftW[1], c[2] + shiftW[2]]); if (m.offset2_m != null && rigGeo(rg).kind === 'line') w.t2 = m.offset2_m; }
+      var r = resolve(q, rg, w, true); if (!r) return false; applyRes(q, r); S.placements.push(q); copies.push(q); return true;
+    });
+    if (!ok) { S.placements = S.placements.filter(function (x) { return copies.indexOf(x) < 0; }); flash('No room for a copy of the whole group next to it.'); return; }
+    copies.forEach(assignStock);
+    S.sel = copies[0].id; S.multi = copies.slice(1).map(function (x) { return x.id; }); S.dirty = true; render();
+  }
 
   // ---------------- auto-patch ----------------
   function autoPatch() {
@@ -1396,7 +1475,7 @@
   }
   function setStage(id) {
     S.stage = D.stages.find(function (s) { return s.id === id; }); store('stage_designer_stage', id);
-    S.layout = null; S.placements = []; S.cables = []; S.sel = null; S.dirty = false;
+    S.layout = null; S.placements = []; S.cables = []; S.sel = null; S.multi = []; S.dirty = false;
     LV = { top: -1, front: -1, side: -1 }; ZV = { top: { k: 1, c: null }, front: { k: 1, c: null }, side: { k: 1, c: null } };
     fillLayouts();
   }
@@ -1411,7 +1490,7 @@
     if (!id) { S.layout = null; S.placements = []; render(); return; }
     call('layout_get', { layout_id: id }).then(function (r) {
       if (!r.ok) { flash(errText(r), 'bad'); return; }
-      S.layout = r.layout; S.placements = r.placements; S.cables = r.cable_runs.map(function (c) { if (!c.from_placement_id && c.path && c.path.length) c.src_pos = c.path[0]; return c; }); S.sel = null; S.selCable = null; CM.on = false; CM.anchor = null; S.dirty = false;
+      S.layout = r.layout; S.placements = r.placements; S.cables = r.cable_runs.map(function (c) { if (!c.from_placement_id && c.path && c.path.length) c.src_pos = c.path[0]; return c; }); S.sel = null; S.multi = []; S.selCable = null; CM.on = false; CM.anchor = null; S.dirty = false;
       $('b-rename').disabled = $('b-del').disabled = $('b-save').disabled = false;
       render();
     }).catch(function (e) { flash('Could not load the layout. ' + e.message, 'bad'); });
