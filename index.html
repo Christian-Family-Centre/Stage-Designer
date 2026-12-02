@@ -327,7 +327,7 @@
     var r = rigById(p.rig_position_id), g = rigGeo(r), d = foot(p), t = num(p.offset_m) || 0;
     if (g.kind === 'free') return [t, num(p.offset2_m) || 0, num(p.offset3_m) || 0];
     if (g.kind === 'area') return [t, num(p.offset2_m) || 0, g.z + d.h / 2];
-    if (g.kind === 'wall') { var L = local(p); return [g.A[0] + g.H[0] * t + g.N[0] * L.d / 2, g.A[1] + g.H[1] * t + g.N[1] * L.d / 2, g.A[2] + (num(p.offset2_m) || L.h / 2)]; }
+    if (g.kind === 'wall') { var L = local(p), off = g.room ? L.d / 2 : 0; return [g.A[0] + g.H[0] * t + g.N[0] * off, g.A[1] + g.H[1] * t + g.N[1] * off, g.A[2] + (num(p.offset2_m) || L.h / 2)]; }
     var c = g.kind === 'point' ? g.A.slice() : [g.A[0] + g.dir[0] * t, g.A[1] + g.dir[1] * t, g.A[2] + g.dir[2] * t];
     var vertical = Math.abs(g.dir[2]) > 0.9 && g.kind === 'line';
     var hang = vertical && p.hang !== 'floor' ? 'side' : p.hang;
@@ -872,6 +872,18 @@
           if (sameBand(o)) butts.push(num(o.offset_m) - gapTo(o), num(o.offset_m) + gapTo(o));
           else if (pan && Math.abs(Math.abs(dropOf(o) - row) - ph) < 0.02) butts.push(num(o.offset_m));
         });
+        if (pan) {
+          var zTop = g.A[2] - TRUSS_HALF - row, zBot = zTop - ph;
+          S.placements.forEach(function (o) {
+            if (o.id === p.id || o.rig_position_id === rg.id || !isPanel(o) || (S.ignore && S.ignore[o.id])) return;
+            var oc = world(o), fo = foot(o);
+            if (Math.min(zTop, oc[2] + fo.h / 2) - Math.max(zBot, oc[2] - fo.h / 2) < 0.05) return;            // not in the same band
+            var rel = [oc[0] - g.A[0], oc[1] - g.A[1]], along = rel[0] * g.dir[0] + rel[1] * g.dir[1];
+            if (Math.abs(rel[0] * g.dir[1] - rel[1] * g.dir[0]) > 0.5) return;                                   // not in line with this truss
+            var half = e / 2 + (Math.abs(g.dir[0]) * fo.w + Math.abs(g.dir[1]) * fo.d) / 2;
+            butts.push(along - half, along + half);
+          });
+        }
         butts = butts.map(r2).filter(ok).filter(function (b) { return Math.abs(b - want.t) < Math.max(0.3, e * 0.6); }).sort(function (x, y) { return Math.abs(x - want.t) - Math.abs(y - want.t); });
         if (butts.length) return outT(butts[0]);
       }
