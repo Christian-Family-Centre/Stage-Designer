@@ -328,7 +328,7 @@
       if (vertical) c[1] -= TRUSS_HALF + d.d / 2;
       else { var ya = yawOf(p) * Math.PI / 180, off = TRUSS_HALF + local(p).d / 2; c[0] += Math.sin(ya) * off; c[1] -= Math.cos(ya) * off; }
     }
-    else c[2] -= TRUSS_HALF + d.h / 2;
+    else c[2] -= TRUSS_HALF + d.h / 2 + (isPanel(p) && g.kind === 'line' ? (num(p.offset2_m) || 0) : 0);   // panels: extra rows hang below
     return c;
   }
 
@@ -726,8 +726,8 @@
     return segDist(q, [g.A[V.a], g.A[V.b]], [g.B[V.a], g.B[V.b]]);
   }
   // convert a view point to plane params {t, t2}; returns null if the plane can't move in this view
-  function toParams(name, rg, q, p) {
-    var V = VIEWS[name], g = rigGeo(rg), cur = p ? { t: num(p.offset_m) || 0, t2: num(p.offset2_m) } : { t: 0, t2: null };
+  function toParams(name, rg, q, p, ftIn) {
+    var V = VIEWS[name], g = rigGeo(rg), ftq = ftIn || (p && ftype(p.fixture_type_id)), cur = p ? { t: num(p.offset_m) || 0, t2: num(p.offset2_m) } : { t: 0, t2: null };
     if (g.kind === 'point') return { t: 0, t2: null };
     if (g.kind === 'free') {
       var c0 = p ? world(p) : freeDefault(name, null), out = [c0[0], c0[1], c0[2]]; out[V.a] = q[0]; out[V.b] = q[1];
@@ -750,8 +750,14 @@
       if (lv && Math.abs(g.dir[ax]) > 0.5) { var tt = ((lv.lo + lv.hi) / 2 - g.A[ax]) / g.dir[ax]; return { t: Math.max(0, Math.min(g.len, tt)), t2: null }; }
       return { t: g.len / 2, t2: null };
     }
-    var f = ((q[0] - a[0]) * vx + (q[1] - a[1]) * vy) / L;
-    return { t: f * g.len, t2: null };
+    var f = ((q[0] - a[0]) * vx + (q[1] - a[1]) * vy) / L, tl = f * g.len;
+    if (ftq && ftq.category === 'led_panel' && Math.abs(g.dir[2]) < 0.3 && (!p || p.hang === 'under')) {
+      // panel rows: in front/side the pointer height picks the row; in plan keep the row it's on
+      if (name === 'top') return { t: tl, t2: cur.t2 || 0 };
+      var zAt = g.A[2] + g.dir[2] * tl, h = dims(ftq).h;
+      return { t: tl, t2: Math.max(0, zAt - TRUSS_HALF - (q[1] + h / 2)) };
+    }
+    return { t: tl, t2: null };
   }
   // snap + clearance resolution; returns {t,t2} or null if no legal spot
   function resolve(p, rg, want, fine) {
@@ -763,8 +769,8 @@
       var W3 = [want.t, want.t2 || 0, want.t3 || 0];
       if (isPanel(p)) {
         var fp = foot(p), bestF = null;
-        others.forEach(function (o) {
-          if (!isPanel(o)) return; var oc = world(o), of = foot(o);
+        S.placements.forEach(function (o) {
+          if (o.id === p.id || !isPanel(o)) return; var oc = world(o), of = foot(o);
           [[(fp.w + of.w) / 2, 0, 0], [-(fp.w + of.w) / 2, 0, 0], [0, (fp.d + of.d) / 2, 0], [0, -(fp.d + of.d) / 2, 0], [0, 0, (fp.h + of.h) / 2], [0, 0, -(fp.h + of.h) / 2]].forEach(function (dv) {
             var cnd = [oc[0] + dv[0], oc[1] + dv[1], oc[2] + dv[2]], dist = Math.hypot(cnd[0] - W3[0], cnd[1] - W3[1], cnd[2] - W3[2]);
             if (dist < 0.35 && (!bestF || dist < bestF.d)) bestF = { c: cnd, d: dist };
@@ -776,19 +782,27 @@
     }
     if (g.kind === 'line') {
       var e = extentAlong(p, g), lo = Math.min(e / 2, g.len / 2), hi = Math.max(g.len - e / 2, g.len / 2);
-      var pan = isPanel(p), gapTo = function (o) { return (e + extentAlong(o, g)) / 2 + (pan && isPanel(o) ? 0 : clr); };
-      var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return Math.abs(t - num(o.offset_m)) >= gapTo(o) - 1e-6; }); };
-      if (pan) {   // panels: butt up against a neighbouring panel when anywhere near one
+      var pan = isPanel(p) && p.hang === 'under' && Math.abs(g.dir[2]) < 0.3, gapTo = function (o) { return (e + extentAlong(o, g)) / 2 + (isPanel(p) && isPanel(o) ? 0 : clr); };
+      var ph = d.h, row = pan ? Math.min(8, Math.max(0, Math.round((want.t2 || 0) / ph))) * ph : 0;
+      var dropOf = function (o) { return isPanel(o) && o.hang === 'under' ? (num(o.offset2_m) || 0) : 0; };
+      var sameBand = function (o) { var od = dims(ftype(o.fixture_type_id)), v0 = dropOf(o); return row < v0 + od.h - 1e-6 && v0 < row + ph - 1e-6; };
+      var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return !sameBand(o) || Math.abs(t - num(o.offset_m)) >= gapTo(o) - 1e-6; }); };
+      var outT = function (t) { return { t: t, t2: pan ? r2(row) : null }; };
+      if (isPanel(p)) {   // panels: butt up against a neighbour in the same row, or sit square under/over one in the next row
         var butts = [];
-        others.forEach(function (o) { if (isPanel(o)) butts.push(num(o.offset_m) - gapTo(o), num(o.offset_m) + gapTo(o)); });
+        others.forEach(function (o) {
+          if (!isPanel(o)) return;
+          if (sameBand(o)) butts.push(num(o.offset_m) - gapTo(o), num(o.offset_m) + gapTo(o));
+          else if (pan && Math.abs(Math.abs(dropOf(o) - row) - ph) < 0.02) butts.push(num(o.offset_m));
+        });
         butts = butts.map(r2).filter(ok).filter(function (b) { return Math.abs(b - want.t) < Math.max(0.3, e * 0.6); }).sort(function (x, y) { return Math.abs(x - want.t) - Math.abs(y - want.t); });
-        if (butts.length) return { t: butts[0], t2: null };
+        if (butts.length) return outT(butts[0]);
       }
       var t0 = Math.max(lo, Math.min(hi, snap(want.t)));
       var cands = [t0];
       others.forEach(function (o) { var gap = gapTo(o); cands.push(num(o.offset_m) - gap, num(o.offset_m) + gap); });
       cands = cands.map(function (c) { return r2(c); }).filter(ok).sort(function (x, y) { return Math.abs(x - want.t) - Math.abs(y - want.t); });
-      return cands.length ? { t: cands[0], t2: null } : null;
+      return cands.length ? outT(cands[0]) : null;
     }
     if (g.kind === 'wall') {
       d = local(p);
@@ -925,7 +939,7 @@
         p.rig_position_id = tgt.id;
         if (wasWall || rigGeo(tgt).kind === 'wall') p.rotation_deg = 0;
         p.hang = tgt.kind === 'floor' ? 'floor' : (p.hang === 'floor' ? 'under' : p.hang);
-        var w2 = tgt.kind === 'free' ? paramsFromWorld(tgt, here) : toParams(name, tgt, q, null);
+        var w2 = tgt.kind === 'free' ? paramsFromWorld(tgt, here) : toParams(name, tgt, q, null, ftype(p.fixture_type_id));
         if (tgt.kind === 'free') { var V2 = VIEWS[name], o3 = [w2.t, w2.t2, w2.t3]; o3[V2.a] = q[0]; o3[V2.b] = q[1]; w2 = { t: o3[0], t2: o3[1], t3: o3[2] }; }
         res = w2 && resolve(p, tgt, w2, ev.shiftKey);
         if (!res) { p.rig_position_id = keep.rig; p.rotation_deg = keep.rot; p.hang = keep.hang; return; }
@@ -939,6 +953,18 @@
     svg.addEventListener('pointerup', function () { if (drag && drag.moved) { refreshCables(); render(); } drag = null; });
   });
 
+  // for LED panels: distance from q to the panels already hung on rg, stretched one row down
+  function panelRowDist(name, rg, q, ft, skipId) {
+    if (!ft || ft.category !== 'led_panel' || rg.kind === 'floor' || rg.kind === 'free' || name === 'top') return 9;
+    var V = VIEWS[name], best = 9;
+    S.placements.forEach(function (o) {
+      if (o.id === skipId || o.rig_position_id !== rg.id || !isPanel(o)) return;
+      var c = world(o), sz = V.size(foot(o)), x0 = c[V.a] - sz[0] / 2, x1 = c[V.a] + sz[0] / 2, y1 = c[V.b] + sz[1] / 2, y0 = c[V.b] - sz[1] * 1.5;
+      var dx = Math.max(x0 - q[0], 0, q[0] - x1), dy = Math.max(y0 - q[1], 0, q[1] - y1);
+      best = Math.min(best, Math.hypot(dx, dy));
+    });
+    return best;
+  }
   // default world point for something dropped into free space in a view
   function freeDefault(name, q) {
     var lv = curLevel(name), c = [0, roomCentre()[1], num(S.stage.deck_height_m) + 1];
@@ -952,11 +978,11 @@
   function dragTarget(name, p, q, svg) {
     var ft = ftype(p.fixture_type_id), cur = rigById(p.rig_position_id), m = svg.getScreenCTM();
     var tol = Math.min(0.6, Math.max(0.35, 28 / Math.abs(m ? m.a : 50))), onFloor = cur.kind === 'floor';
-    if (cur.kind !== 'free' && cur.kind !== 'floor' && rigDist(name, cur, q) < tol * 1.6) return cur;   // sticky: don't fall off by accident
+    if (cur.kind !== 'free' && cur.kind !== 'floor' && Math.min(rigDist(name, cur, q), panelRowDist(name, cur, q, ft, p.id)) < tol * 1.6) return cur;   // sticky: don't fall off by accident
     var best = null, floor = null;
     S.stage.rig_positions.forEach(function (rg) {
       if (rg.kind === 'free' || !allowed(ft, rg) || !rigActiveAll(rg)) return;
-      var dd = rigDist(name, rg, q);
+      var dd = Math.min(rigDist(name, rg, q), panelRowDist(name, rg, q, ft, p.id));
       if (rg.kind === 'floor') { if (name === 'top' && !onFloor) return; if (dd < tol && (!floor || dd < floor.d)) floor = { rg: rg, d: dd }; return; }
       if (dd < tol && (!best || dd < best.d)) best = { rg: rg, d: dd };
     });
@@ -971,7 +997,7 @@
     var svg = $(VIEWS[name].svg), m = svg.getScreenCTM(), tol = Math.min(0.6, Math.max(0.35, 28 / Math.abs(m ? m.a : 50)));
     S.stage.rig_positions.forEach(function (rg) {
       if (rg.kind === 'free' || !allowed(ft, rg) || !rigActiveAll(rg)) return;
-      var dd = rigDist(name, rg, q);
+      var dd = Math.min(rigDist(name, rg, q), panelRowDist(name, rg, q, ft));
       if (rg.kind === 'floor') { if (dd < tol && (!floor || dd < floor.d)) floor = { rg: rg, d: dd }; return; }
       if (dd < tol && (!best || dd < best.d)) best = { rg: rg, d: dd };
     });
@@ -981,7 +1007,7 @@
     if (!best) { flash('Tap closer to a truss, pole, point, wall, the deck or the room floor. ' + (ft.category === 'led_panel' ? 'LED panels go on the LED wall or deck.' : '')); return; }
     var p = { id: uuid(), rig_position_id: best.rg.id, fixture_type_id: ft.id, stock_item_id: null, offset_m: 0, offset2_m: null,
       pan_deg: 0, tilt_deg: 0, rotation_deg: 0, hang: best.rg.kind === 'floor' ? 'floor' : 'under', offset3_m: null, label: null, universe: null, address: null, mode: null };
-    var res = resolve(p, best.rg, toParams(name, best.rg, q, null) || { t: 0, t2: null }, false);
+    var res = resolve(p, best.rg, toParams(name, best.rg, q, null, ft) || { t: 0, t2: null }, false);
     if (!res) { flash("No room there — it would clash with something already on " + best.rg.name + '.'); return; }
     applyRes(p, res);
     assignStock(p);
@@ -1133,7 +1159,7 @@
     $('i-rl').onclick = function () { rotateSel(90); };
     $('i-rr').onclick = function () { rotateSel(-90); };
     var setPos = function () {
-      var res = resolve(p, rg, { t: num($('i-t').value), t2: $('i-t2') ? num($('i-t2').value) : null, t3: $('i-t3') ? num($('i-t3').value) : null }, true);
+      var res = resolve(p, rg, { t: num($('i-t').value), t2: $('i-t2') ? num($('i-t2').value) : (p.offset2_m == null ? null : num(p.offset2_m)), t3: $('i-t3') ? num($('i-t3').value) : null }, true);
       if (!res) { flash("That spot clashes or is off the plane — left it where it was."); render(); return; }
       applyRes(p, res); upd();
     };
