@@ -373,6 +373,48 @@
     if (zf === 0 && (za === deck || zb === deck)) raw += deck;   // over the deck lip
     return { path: path, raw: raw + 0.5 };
   }
+  // lanes: power on one side of the route, data on the other, so parallel runs sit side by side
+  function cableLane(kind) { return { power: -1.5, powercon: -1.5, true1: -0.5, dmx: 0.5, ethercon: 1.5, sdi: 2.5, hdmi: 3.5, other: 4.5 }[kind] || 4.5; }
+  // 2D polyline offset sideways by d (mitred corners); drops repeated points first
+  function offsetLine(pts, d) {
+    var q = []; pts.forEach(function (p) { var l = q[q.length - 1]; if (!l || Math.hypot(p[0] - l[0], p[1] - l[1]) > 1e-4) q.push(p); });
+    if (q.length < 2 || !d) return q;
+    var nrm = function (a, b) { var dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1; return [-dy / L, dx / L]; };
+    return q.map(function (p, i) {
+      var n1 = i > 0 ? nrm(q[i - 1], p) : null, n2 = i < q.length - 1 ? nrm(p, q[i + 1]) : null, n;
+      if (n1 && n2) { n = [n1[0] + n2[0], n1[1] + n2[1]]; var L = Math.hypot(n[0], n[1]); if (L < 1e-6) n = n1; else { n = [n[0] / L, n[1] / L]; var cs = n[0] * n1[0] + n[1] * n1[1]; if (cs > 0.3) n = [n[0] / cs, n[1] / cs]; } }
+      else n = n1 || n2;
+      return [p[0] + n[0] * d, p[1] + n[1] * d];
+    });
+  }
+  // SVG path for pts (world 2D, y up) with a little arch wherever it crosses a line already drawn
+  function hopPath(pts, drawn, R) {
+    var Y = function (p) { return (-p[1]).toFixed(3); }, X = function (p) { return p[0].toFixed(3); };
+    if (!pts.length) return '';
+    var d = 'M' + X(pts[0]) + ',' + Y(pts[0]);
+    for (var i = 1; i < pts.length; i++) {
+      var a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy), hits = [];
+      if (L > 3 * R) drawn.forEach(function (o) {
+        for (var j = 1; j < o.length; j++) {
+          var c = o[j - 1], e = o[j], ex = e[0] - c[0], ey = e[1] - c[1], den = dx * ey - dy * ex;
+          if (Math.abs(den) < 1e-9) continue;   // parallel: lanes keep them apart
+          var u = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / den, v = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / den, Lo = Math.hypot(ex, ey);
+          if (u * L > 1.5 * R && (1 - u) * L > 1.5 * R && v * Lo > R * 0.5 && (1 - v) * Lo > R * 0.5) hits.push(u);
+        }
+      });
+      hits.sort(function (p, q) { return p - q; });
+      var last = -1;
+      hits.forEach(function (u) {
+        if (last >= 0 && (u - last) * L < 2.2 * R) return;   // merge hops that would overlap
+        last = u;
+        var u0 = u - R / L, u1 = u + R / L, p0 = [a[0] + dx * u0, a[1] + dy * u0], p1 = [a[0] + dx * u1, a[1] + dy * u1];
+        var sweep = dx >= 0 ? 1 : 0;   // arch bulges upward on screen
+        d += ' L' + X(p0) + ',' + Y(p0) + ' A' + R.toFixed(3) + ',' + R.toFixed(3) + ' 0 0 ' + sweep + ' ' + X(p1) + ',' + Y(p1);
+      });
+      d += ' L' + X(b) + ',' + Y(b);
+    }
+    return d;
+  }
   function cableLen(c) {
     if (c.notes === 'manual' && c.length_m != null) return num(c.length_m);
     var r = routeCable(c); if (!r) return 0;
@@ -606,13 +648,18 @@
       svg.appendChild(grp);
     });
 
-    // cable runs
-    S.cables.forEach(function (c) {
-      var r = routeCable(c); if (!r) return; var k = CABLE[c.kind] || CABLE.other, sel = c.id === S.selCable;
-      var pts = r.path.map(function (P) { return P[V.a].toFixed(3) + ',' + (-P[V.b]).toFixed(3); }).join(' ');
+    // cable runs — wiring-diagram style: each type in its own lane beside the others, and a small hop where one crosses another
+    var laneGap = fs * 0.45, hopR = fs * 0.42, drawn = [];
+    S.cables.map(function (c) { return { c: c, r: routeCable(c) }; }).filter(function (x) { return x.r; })
+      .sort(function (x, y) { return cableLane(x.c.kind) - cableLane(y.c.kind); })   // power first; data hops over it
+      .forEach(function (x) {
+      var c = x.c, r = x.r, k = CABLE[c.kind] || CABLE.other, sel = c.id === S.selCable;
+      var pts2 = offsetLine(r.path.map(function (P) { return [P[V.a], P[V.b]]; }), cableLane(c.kind) * laneGap);
+      var dPath = hopPath(pts2, drawn, hopR);
+      drawn.push(pts2);
       var g = svgEl('g', { 'data-cid': c.id, style: 'cursor:pointer' });
-      g.appendChild(svgEl('polyline', { points: pts, fill: 'none', stroke: 'transparent', 'stroke-width': 14, 'vector-effect': 'non-scaling-stroke' }));
-      g.appendChild(svgEl('polyline', { points: pts, fill: 'none', stroke: k.col, 'stroke-width': sel ? 3.5 : 2, 'stroke-dasharray': k.dash, 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke', opacity: CM.on || sel ? 1 : 0.7 }));
+      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: 'transparent', 'stroke-width': 14, 'vector-effect': 'non-scaling-stroke' }));
+      g.appendChild(svgEl('path', { d: dPath, fill: 'none', stroke: k.col, 'stroke-width': sel ? 3.5 : 2, 'stroke-dasharray': k.dash, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke', opacity: CM.on || sel ? 1 : 0.8 }));
       if (!c.from_placement_id && c.src_pos) {
         var sp = c.src_pos, rr = 0.12;
         g.appendChild(svgEl('rect', { x: sp[V.a] - rr, y: -sp[V.b] - rr, width: 2 * rr, height: 2 * rr, fill: k.col, transform: 'rotate(45 ' + sp[V.a] + ' ' + (-sp[V.b]) + ')' }));
