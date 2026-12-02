@@ -168,7 +168,7 @@
   <main>
     <aside class="left">
       <h2>Fixtures</h2>
-      <p id="hint" class="muted">Pick a fixture, then tap anywhere. Near a truss, pole, wall or the deck it snaps on; anywhere else it floats in free space. Drag to move — it snaps onto whatever it gets close to. Drag the red handle (top view) or press R to rotate. Arrow keys nudge 5cm (Shift = 1cm).</p>
+      <p id="hint" class="muted">Pick a fixture, then tap anywhere. Near a truss, pole, wall or the deck it snaps on; anywhere else it floats in free space. Drag to move — it snaps onto whatever it gets close to. Drag the round handle (top view) or press R to rotate; drag the square handle (front/side) or press T to tilt down (Shift+T up). Arrow keys nudge 5cm (Shift = 1cm).</p>
       <div id="palette"></div>
     </aside>
     <section id="views">
@@ -280,8 +280,14 @@
   function yawOf(p) { var g = rigGeo(rigById(p.rig_position_id)); return (g.kind === 'wall' ? wallYaw(g) : lineYaw(g)) + rotOf(p); }
   function isPanel(p) { return ftype(p.fixture_type_id).category === 'led_panel'; }
   function spin(w, d, deg) { var a = deg * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)); return { w: c * w + s * d, d: s * w + c * d }; }
-  function local(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, rotOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }   // in the plane's own frame
-  function foot(p) { var d = dims(ftype(p.fixture_type_id)), r = spin(d.w, d.d, yawOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }     // world x/y extents
+  // tilt_deg pitches the body forward/back: 0 = upright facing out, -90 = face down at the floor, +90 = face up
+  function tiltOf(p) { return Math.max(-90, Math.min(90, num(p.tilt_deg) || 0)); }
+  function tdims(p) {
+    var d = dims(ftype(p.fixture_type_id)), a = tiltOf(p) * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+    return { w: d.w, d: c * d.d + s * d.h, h: s * d.d + c * d.h, known: d.known };
+  }
+  function local(p) { var d = tdims(p), r = spin(d.w, d.d, rotOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }   // in the plane's own frame
+  function foot(p) { var d = tdims(p), r = spin(d.w, d.d, yawOf(p)); return { w: r.w, d: r.d, h: d.h, known: d.known }; }     // world x/y extents
   function normDeg(v) { return ((v % 360) + 540) % 360 - 180; }
   function roomCentre() { var xs = S.stage.outline.map(function (p) { return p[0]; }), ys = S.stage.outline.map(function (p) { return p[1]; }); return [(Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2, (Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2]; }
   function isRoomFloor(rg) { return rg.kind === 'floor' && num(rg.z1) < num(S.stage.deck_height_m) - 0.01; }
@@ -623,7 +629,7 @@
     var depth = name === 'front' ? function (p) { return -world(p)[1]; } : name === 'side' ? function (p) { return world(p)[0]; } : function (p) { return world(p)[2]; };
     var list = S.placements.slice().sort(function (p, q) { return ((p.id === S.sel) - (q.id === S.sel)) || (depth(p) - depth(q)); });
     list.forEach(function (p) {
-      var ft = ftype(p.fixture_type_id), d = foot(p), base = dims(ft), c = world(p), sz = V.size(d), sel = inSel(p.id), yaw = yawOf(p);
+      var ft = ftype(p.fixture_type_id), d = foot(p), base = tdims(p), c = world(p), sz = V.size(d), sel = inSel(p.id), yaw = yawOf(p), tilt = tiltOf(p), raw = dims(ft);
       var noStock = !p.stock_item_id; if (CM.on && CM.anchor && CM.anchor.pid === p.id) sel = true;
       var pact = rigActiveAll(rigById(p.rig_position_id)) || p.id === S.sel;
       var g = svgEl('g', { 'data-pid': p.id, 'class': 'fx' + (sel ? ' sel' : ''), style: 'cursor:move' + (pact ? '' : ';pointer-events:none'), opacity: pact ? 1 : 0.2 });
@@ -634,11 +640,21 @@
         var cx = c[0], cy = -c[1], body = svgEl('g', { transform: 'rotate(' + (-yaw).toFixed(1) + ' ' + cx.toFixed(3) + ' ' + cy.toFixed(3) + ')' });
         body.appendChild(svgEl('rect', Object.assign({ x: cx - base.w / 2, y: cy - base.d / 2, width: base.w, height: base.d, rx: Math.min(base.w, base.d) * 0.15 }, look)));
         var s = Math.min(base.w, base.d) * 0.28;
-        body.appendChild(svgEl('polygon', { points: [[cx - s, cy + base.d / 2 - s * 0.9], [cx + s, cy + base.d / 2 - s * 0.9], [cx, cy + base.d / 2]].map(function (v) { return v[0].toFixed(3) + ',' + v[1].toFixed(3); }).join(' '), fill: C('--ink'), opacity: 0.55, 'pointer-events': 'none' }));
+        if (Math.abs(tilt) >= 60) {   // facing the floor (filled dot) or the ceiling (ring)
+          body.appendChild(svgEl('circle', { cx: cx, cy: cy, r: s * 0.8, fill: tilt < 0 ? C('--ink') : 'none', stroke: C('--ink'), 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke', opacity: 0.6, 'pointer-events': 'none' }));
+        } else body.appendChild(svgEl('polygon', { points: [[cx - s, cy + base.d / 2 - s * 0.9], [cx + s, cy + base.d / 2 - s * 0.9], [cx, cy + base.d / 2]].map(function (v) { return v[0].toFixed(3) + ',' + v[1].toFixed(3); }).join(' '), fill: C('--ink'), opacity: 0.55, 'pointer-events': 'none' }));
         g.appendChild(body);
       } else {
         var ym = ((yaw % 90) + 90) % 90; labW = sz[0];
-        if (ym > 1 && ym < 89) { angled = true;
+        var yr = yaw * Math.PI / 180, fa = V.a === 0 ? Math.sin(yr) : -Math.cos(yr);
+        if (tilt && Math.abs(fa) > 0.99) {
+          // seen side-on to the tilt: draw the true pitched profile, with the front face marked
+          var tr = tilt * Math.PI / 180, fp = [fa * Math.cos(tr), Math.sin(tr)], up = [-fa * Math.sin(tr), Math.cos(tr)], cc = [c[V.a], c[2]];
+          var pt = function (i, j) { return [cc[0] + fp[0] * raw.d / 2 * i + up[0] * raw.h / 2 * j, cc[1] + fp[1] * raw.d / 2 * i + up[1] * raw.h / 2 * j]; };
+          var poly = [pt(1, 1), pt(1, -1), pt(-1, -1), pt(-1, 1)];
+          g.appendChild(svgEl('polygon', Object.assign({ points: poly.map(function (v) { return v[0].toFixed(3) + ',' + (-v[1]).toFixed(3); }).join(' ') }, look)));
+          g.appendChild(svgEl('line', { x1: poly[0][0], y1: -poly[0][1], x2: poly[1][0], y2: -poly[1][1], stroke: C('--ink'), 'stroke-width': 3, opacity: 0.6, 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none' }));
+        } else if (ym > 1 && ym < 89) { angled = true;
           // turned at an angle: draw the faces you can actually see from this side, front face solid, sides shaded
           var th = yaw * Math.PI / 180, ux = [Math.cos(th), Math.sin(th)], fv = [Math.sin(th), -Math.cos(th)], hw = base.w / 2, hd = base.d / 2;
           var eye = name === 'front' ? [0, -1] : [1, 0];   // front view looks from the audience, side view from stage right
@@ -672,7 +688,36 @@
         hg.appendChild(svgEl('text', { x: hx + hr * 1.6, y: -hy + fs * 0.25, 'font-size': fs * 0.7, fill: C('--sel'), 'pointer-events': 'none' }, Math.round(rotOf(p)) + '°'));
         svg.appendChild(hg);
       }
+      // tilt handle (front/side view, selected, editable, when the view shows the fixture's facing direction)
+      if (name !== 'top' && p.id === S.sel && !S.multi.length && D.me.role !== 'viewer' && !CM.on) {
+        var yr2 = yaw * Math.PI / 180, fa2 = V.a === 0 ? Math.sin(yr2) : -Math.cos(yr2);
+        if (Math.abs(fa2) > 0.3) {
+          var tr2 = tilt * Math.PI / 180, dv = [Math.sign(fa2) * Math.cos(tr2), Math.sin(tr2)], rch = Math.max(raw.h, raw.d) / 2 + 0.35;
+          var tx = c[V.a] + dv[0] * rch, tz = c[2] + dv[1] * rch, tr3 = Math.max(0.09, fs * 0.55);
+          var tg = svgEl('g', { 'data-tilt': p.id, style: 'cursor:grab' });
+          tg.appendChild(svgEl('line', { x1: c[V.a], y1: -c[2], x2: tx, y2: -tz, stroke: C('--sel'), 'stroke-width': 1.5, 'stroke-dasharray': '3 2', 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none' }));
+          tg.appendChild(svgEl('circle', { cx: tx, cy: -tz, r: tr3 * 2.2, fill: 'transparent' }));
+          tg.appendChild(svgEl('rect', { x: tx - tr3, y: -tz - tr3, width: tr3 * 2, height: tr3 * 2, fill: C('--bg'), stroke: C('--sel'), 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
+          tg.appendChild(svgEl('text', { x: tx + tr3 * 1.6, y: -tz + fs * 0.25, 'font-size': fs * 0.7, fill: C('--sel'), 'pointer-events': 'none' }, 'tilt ' + Math.round(tilt) + '°'));
+          svg.appendChild(tg);
+        }
+      }
     });
+  }
+
+  function setTilt(p, deg) {
+    var old = p.tilt_deg, rg = rigById(p.rig_position_id);
+    p.tilt_deg = Math.round(Math.max(-90, Math.min(90, deg)) * 10) / 10;
+    var res = resolve(p, rg, { t: num(p.offset_m) || 0, t2: p.offset2_m == null ? null : num(p.offset2_m), t3: num(p.offset3_m) }, true);
+    if (!res) { p.tilt_deg = old; return false; }
+    applyRes(p, res); S.dirty = true; return true;
+  }
+  function tiltSel(fn) {   // fn(current) -> new tilt, applied to the whole selection
+    var grp = selGroup(); if (!grp.length || D.me.role === 'viewer') return;
+    var st = snapState(grp), tl = grp.map(function (p) { return p.tilt_deg; }); S.ignore = grp.length > 1 ? ignoreSet(grp) : null;
+    var ok = grp.every(function (p) { return setTilt(p, fn(tiltOf(p))); }); S.ignore = null;
+    if (!ok) { restoreState(st); grp.forEach(function (p, i) { p.tilt_deg = tl[i]; }); flash('No room to tilt ' + (grp.length > 1 ? 'them' : 'it') + ' there — it would clash or hang off the end.'); }
+    refreshCables(); render();
   }
 
   function groupDragStep(name, lead, q, fine) {
@@ -786,7 +831,7 @@
     if (ftq && ftq.category === 'led_panel' && Math.abs(g.dir[2]) < 0.3 && (!p || p.hang === 'under')) {
       // panel rows: in front/side the pointer height picks the row; in plan keep the row it's on
       if (name === 'top') return { t: tl, t2: cur.t2 || 0 };
-      var zAt = g.A[2] + g.dir[2] * tl, h = dims(ftq).h;
+      var zAt = g.A[2] + g.dir[2] * tl, h = p ? local(p).h : dims(ftq).h;
       return { t: tl, t2: Math.max(0, zAt - TRUSS_HALF - (q[1] + h / 2)) };
     }
     return { t: tl, t2: null };
@@ -815,7 +860,7 @@
     if (g.kind === 'line') {
       var e = extentAlong(p, g), lo = Math.min(e / 2, g.len / 2), hi = Math.max(g.len - e / 2, g.len / 2);
       var pan = isPanel(p) && p.hang === 'under' && Math.abs(g.dir[2]) < 0.3, gapTo = function (o) { return (e + extentAlong(o, g)) / 2 + (isPanel(p) && isPanel(o) ? 0 : clr); };
-      var ph = d.h, row = pan ? Math.min(8, Math.max(0, Math.round((want.t2 || 0) / ph))) * ph : 0;
+      var ph = local(p).h, row = pan ? Math.min(8, Math.max(0, Math.round((want.t2 || 0) / ph))) * ph : 0;
       var dropOf = function (o) { return isPanel(o) && o.hang === 'under' ? (num(o.offset2_m) || 0) : 0; };
       var sameBand = function (o) { var od = dims(ftype(o.fixture_type_id)), v0 = dropOf(o); return row < v0 + od.h - 1e-6 && v0 < row + ph - 1e-6; };
       var ok = function (t) { return t >= lo - 0.002 && t <= hi + 0.002 && others.every(function (o) { return !sameBand(o) || Math.abs(t - num(o.offset_m)) >= gapTo(o) - 1e-6; }); };
@@ -913,6 +958,8 @@
     svg.addEventListener('pointerdown', function (ev) {
       if (Object.keys(ptrs).length > 1) return;
       var q = svgPoint(svg, ev), canEdit = D.me.role !== 'viewer';
+      var th0 = ev.target.closest('[data-tilt]');
+      if (th0 && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: th0.getAttribute('data-tilt'), tilt: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
       var rh = ev.target.closest('[data-rot]');
       if (rh && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: rh.getAttribute('data-rot'), rot: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
       var fx = ev.target.closest('[data-pid]');
@@ -964,6 +1011,13 @@
     svg.addEventListener('pointermove', function (ev) {
       if (!drag || drag.svg !== svg || pinch) return;
       var p = S.placements.find(function (x) { return x.id === drag.pid; }); if (!p) return;
+      if (drag.tilt) {
+        var Vt = VIEWS[name], ct = world(p), qt = svgPoint(svg, ev), yrt = yawOf(p) * Math.PI / 180, fat = Vt.a === 0 ? Math.sin(yrt) : -Math.cos(yrt);
+        var ang = Math.atan2(qt[1] - ct[2], (qt[0] - ct[Vt.a]) * Math.sign(fat || 1)) * 180 / Math.PI, stt = ev.shiftKey ? 1 : 15;
+        ang = Math.max(-90, Math.min(90, Math.round(ang / stt) * stt));
+        if (Math.abs(ang - tiltOf(p)) > 0.05 && setTilt(p, ang)) { drag.moved = true; Object.keys(VIEWS).forEach(renderView); $('dirty').hidden = false; }
+        return;
+      }
       if (drag.rot) {
         var cw = world(p), qq = svgPoint(svg, ev), fx0 = qq[0] - cw[0], fy0 = qq[1] - cw[1]; if (Math.hypot(fx0, fy0) < 0.05) return;
         var g0 = rigGeo(rigById(p.rig_position_id)), yawW = Math.atan2(fx0, -fy0) * 180 / Math.PI;
@@ -1070,6 +1124,7 @@
     if (e.key === 'Escape') { S.sel = null; S.multi = []; S.armed = null; S.selCable = null; render(); return; }
     if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) { e.preventDefault(); $('sb-dup').click(); return; }
     if (e.key === 'r' || e.key === 'R') { rotateSel(e.shiftKey ? -15 : 15); e.preventDefault(); return; }
+    if (e.key === 't' || e.key === 'T') { tiltSel(function (v) { return v + (e.shiftKey ? 15 : -15); }); e.preventDefault(); return; }
     var step = e.shiftKey ? 0.01 : GRID, dt = 0, dt2 = 0, dt3 = 0;
     if (e.key === 'ArrowRight') dt = step; else if (e.key === 'ArrowLeft') dt = -step;
     else if (e.key === 'ArrowUp') dt2 = step; else if (e.key === 'ArrowDown') dt2 = -step;
@@ -1139,9 +1194,9 @@
       var grp = selGroup(), ro = D.me.role === 'viewer';
       box.innerHTML = '<h2>' + grp.length + ' fixtures selected</h2><p class="muted">Ctrl/Cmd+click to add or remove. Drag any of them to move the lot; arrow keys and R work on all of them.</p><ul class="plist">' +
         grp.map(function (m) { return '<li>' + esc(m.label || ftype(m.fixture_type_id).model) + ' <span class="muted">· ' + esc(rigById(m.rig_position_id).name) + '</span></li>'; }).join('') + '</ul>' +
-        (ro ? '' : '<div class="row"><button type="button" id="g-rl">⟲ 90°</button><button type="button" id="g-rr">⟳ 90°</button><button type="button" id="g-dup">Duplicate</button><button type="button" class="danger" id="g-del">Remove all</button></div>') +
+        (ro ? '' : '<div class="row"><button type="button" id="g-rl">⟲ 90°</button><button type="button" id="g-rr">⟳ 90°</button><button type="button" id="g-dup">Duplicate</button></div><div class="row"><button type="button" class="tiltp" data-t="0">Face out</button><button type="button" class="tiltp" data-t="-45">45° down</button><button type="button" class="tiltp" data-t="-90">Face down</button><button type="button" class="danger" id="g-del">Remove all</button></div>') +
         '<div class="row"><button type="button" id="g-clear">Clear selection</button></div>';
-      if (!ro) { $('g-rl').onclick = function () { rotateSel(90); }; $('g-rr').onclick = function () { rotateSel(-90); }; $('g-dup').onclick = dupGroup; $('g-del').onclick = removeSel; }
+      if (!ro) { $('g-rl').onclick = function () { rotateSel(90); }; $('g-rr').onclick = function () { rotateSel(-90); }; $('g-dup').onclick = dupGroup; $('g-del').onclick = removeSel; Array.prototype.forEach.call(box.querySelectorAll('.tiltp'), function (b) { b.onclick = function () { var v = +b.getAttribute('data-t'); tiltSel(function () { return v; }); }; }); }
       $('g-clear').onclick = function () { S.sel = null; S.multi = []; render(); };
       return;
     }
@@ -1192,7 +1247,8 @@
       (g.kind === 'line' || g.kind === 'point' ? '<label>Mounting</label><select id="i-hang"' + ro + '>' + ['under', 'over', 'side'].map(function (h) { return '<option' + (h === p.hang ? ' selected' : '') + '>' + h + '</option>'; }).join('') + '</select>' : '') +
       '<label>Rotation ° ' + (g.kind === 'wall' ? '<span class="muted">(0 = back on the wall)</span>' : isLevelLine(g) ? '<span class="muted">(0 = lined up with the truss)</span>' : '<span class="muted">(0 = facing the audience)</span>') + '</label>' +
       '<div style="display:flex;gap:4px"><button type="button" id="i-rl" title="Turn 90° left"' + ro + '>⟲</button><input id="i-rot" type="number" step="15" value="' + rotOf(p) + '"' + ro + '><button type="button" id="i-rr" title="Turn 90° right"' + ro + '>⟳</button></div>' +
-      '<div class="kv"><div><label>Pan °</label><input id="i-pan" type="number" step="5" value="' + (num(p.pan_deg) || 0) + '"' + ro + '></div><div><label>Tilt °</label><input id="i-tilt" type="number" step="5" value="' + (num(p.tilt_deg) || 0) + '"' + ro + '></div></div>' +
+      '<div class="kv"><div><label>Pan °</label><input id="i-pan" type="number" step="5" value="' + (num(p.pan_deg) || 0) + '"' + ro + '></div><div><label>Tilt ° <span class="muted">(−90 = face down)</span></label><input id="i-tilt" type="number" step="15" min="-90" max="90" value="' + tiltOf(p) + '"' + ro + '></div></div>' +
+      (ro ? '' : '<div class="row"><button type="button" class="tiltp" data-t="0">Face out</button><button type="button" class="tiltp" data-t="-45">45° down</button><button type="button" class="tiltp" data-t="-90">Face down</button></div>') +
       '<div class="kv"><div><label>Universe</label><input id="i-uni" type="number" min="1" value="' + (p.universe || '') + '"' + ro + '></div><div><label>Address</label><input id="i-addr" type="number" min="1" max="512" value="' + (p.address || '') + '"' + ro + '></div></div>' +
       (modes ? '<label>DMX mode</label><select id="i-mode"' + ro + '>' + modes + '</select>' : '') +
       '<p class="muted" style="font-size:12px">Centre: x ' + fmt(c[0]) + ' · y ' + fmt(c[1]) + ' · z ' + fmt(c[2]) + ' m</p>' +
@@ -1223,7 +1279,8 @@
     $('i-t').onchange = setPos; if ($('i-t2')) $('i-t2').onchange = setPos; if ($('i-t3')) $('i-t3').onchange = setPos;
     if ($('i-hang')) $('i-hang').onchange = function () { p.hang = this.value; upd(); };
     $('i-pan').onchange = function () { p.pan_deg = num(this.value) || 0; upd(); };
-    $('i-tilt').onchange = function () { p.tilt_deg = num(this.value) || 0; upd(); };
+    $('i-tilt').onchange = function () { var v = num(this.value) || 0; tiltSel(function () { return v; }); };
+    Array.prototype.forEach.call(box.querySelectorAll('.tiltp'), function (b) { b.onclick = function () { var v = +b.getAttribute('data-t'); tiltSel(function () { return v; }); }; });
     $('i-uni').onchange = function () { p.universe = num(this.value); upd(); };
     $('i-addr').onchange = function () { p.address = num(this.value); upd(); };
     if ($('i-mode')) $('i-mode').onchange = function () { p.mode = this.value; upd(); };
