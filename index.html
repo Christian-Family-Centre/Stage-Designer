@@ -261,6 +261,7 @@
 
   // ---------------- lookups ----------------
   function ftype(id) { return D.fixture_types.find(function (f) { return f.id === id; }); }
+  function isAudio(ft) { return !!ft && /^audio_/.test(ft.category || ''); }   // audio gear: stock take only, not placed on the plot
   function rigById(id) { return S.stage.rig_positions.find(function (r) { return r.id === id; }); }
   function stockById(id) { return stock.find(function (s) { return s.id === id; }); }
   function dims(ft) { return { w: num(ft.width_m) || DEFAULT_DIM, h: num(ft.height_m) || DEFAULT_DIM, d: num(ft.depth_m) || DEFAULT_DIM, known: ft.width_m != null }; }
@@ -316,6 +317,7 @@
   }
   function freeRig() { return S.stage.rig_positions.find(function (r) { return r.kind === 'free'; }); }
   function allowed(ft, r) {
+    if (isAudio(ft)) return false;
     if (r.kind === 'free') return ft.category !== 'other';
     if (ft.category === 'led_panel') return r.kind === 'led_wall' || r.kind === 'floor' || r.kind === 'truss' || r.kind === 'pipe';
     if (r.kind === 'led_wall') return false;
@@ -348,7 +350,11 @@
   // ---------------- fixture colours ----------------
   var CAT = { moving_head: ['#0e7490', 'Moving head'], wash: ['#c2410c', 'Wash'], par: ['#b45309', 'Par'], profile: ['#4d7c0f', 'Profile'],
     blinder: ['#ca8a04', 'Blinder'], strobe: ['#db2777', 'Strobe'], effect: ['#db2777', 'Effect'], hazer: ['#64748b', 'Hazer'],
-    led_panel: ['#1e3a8a', 'LED panel'], other: ['#555555', 'Other'] };
+    led_panel: ['#1e3a8a', 'LED panel'], other: ['#555555', 'Other'],
+    audio_console: ['#6d28d9', 'Desk'], audio_stagebox: ['#6d28d9', 'Stage box'], audio_amp: ['#7c3aed', 'Amp'], audio_speaker: ['#7c3aed', 'PA speaker'],
+    audio_monitor: ['#8b5cf6', 'Monitoring'], audio_iem: ['#8b5cf6', 'IEM'], audio_wireless: ['#0f766e', 'Wireless'], audio_mic: ['#0f766e', 'Wired mic'],
+    audio_di: ['#15803d', 'DI / interface'], audio_backline: ['#a16207', 'Backline'], audio_stand: ['#57534e', 'Stand'], audio_cable: ['#57534e', 'Cable'], audio_other: ['#555555', 'Other audio'] };
+  var AUDIO_CATS = Object.keys(CAT).filter(function (k) { return /^audio_/.test(k); });
   function catCol(ft) { return (CAT[ft.category] || CAT.other)[0]; }
 
   // ---------------- cables ----------------
@@ -1340,7 +1346,7 @@
     var counts = {}; S.placements.forEach(function (p) { counts[p.fixture_type_id] = (counts[p.fixture_type_id] || 0) + 1; });
     var box = $('palette'); box.innerHTML = '';
     D.fixture_types.forEach(function (ft) {
-      if (ft.category === 'other') return;
+      if (ft.category === 'other' || isAudio(ft)) return;
       var n = counts[ft.id] || 0, over = n > ft.in_service;
       var b = document.createElement('button'); b.type = 'button'; b.className = 'ftype' + (S.armed === ft.id ? ' armed' : '');
       b.innerHTML = '<span><i class="sw" style="background:' + catCol(ft) + '"></i>' + esc(ft.model) + '<small>' + esc((ft.manufacturer || '') + (ft.width_m == null ? ' · size TBC' : '')) + '</small></span>' +
@@ -1616,13 +1622,14 @@
 
   // ---------------- stock take ----------------
   var API_STOCK = API.replace(/stage_api$/, 'stage_stock');
-  var ST = { on: false, filter: 'all', q: '', open: {}, usage: {} };
+  var ST = { on: false, dept: 'light', filter: 'all', q: '', open: {}, usage: {} };
+  function inDept(ft) { return ST.dept === 'audio' ? isAudio(ft) : !isAudio(ft); }
   var STATUS = [['in_service', 'Working'], ['faulty', 'Faulty'], ['in_repair', 'In repair'], ['missing', 'Missing'], ['retired', 'Retired']];
   function callStock(action, data) {
     return fetch(API_STOCK, { method: 'POST', cache: 'no-store', headers: { 'apikey': API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({ p_key: key, p_pin: pin, p_action: action, p_data: data || {} }) }).then(function (r) { return r.json(); });
   }
-  function rowNo(si) { var m = String(si.source_ref || '').match(/row (\d+)/); return m ? +m[1] : 999; }
+  function rowNo(si) { var m = String(si.source_ref || '').match(/(?:row|unit) (\d+)/); return m ? +m[1] : 999; }
   function unitsOf(ftid) { return stock.filter(function (x) { return x.fixture_type_id === ftid; }).sort(function (a, b) { return (rowNo(a) - rowNo(b)) || String(a.created_at).localeCompare(String(b.created_at)); }); }
   function unitName(si) { var u = unitsOf(si.fixture_type_id), i = u.indexOf(si); return si.asset_tag ? si.asset_tag : 'Unit ' + (i + 1); }
   function recount() { D.fixture_types.forEach(function (f) { var u = unitsOf(f.id); f.total = u.length; f.in_service = u.filter(function (x) { return x.status === 'in_service'; }).length; }); }
@@ -1636,27 +1643,32 @@
   }
   function renderStock() {
     var box = $('stockview'), ro = D.me.role === 'viewer' ? ' disabled' : '';
-    var all = stock, found = all.filter(function (x) { return x.found; }).length;
+    var all = stock.filter(function (x) { return inDept(ftype(x.fixture_type_id)); }), found = all.filter(function (x) { return x.found; }).length;
     var nBad = all.filter(function (x) { return ['faulty', 'in_repair'].indexOf(x.status) >= 0; }).length, nMiss = all.filter(function (x) { return x.status === 'missing'; }).length;
     var nPlan = all.filter(function (x) { return x.planned_location; }).length;
-    var places = {}; D.stages.forEach(function (s) { places[s.name] = 1; s.rig_positions.forEach(function (r) { places[r.name] = 1; }); }); ['Store Room', 'Repair pile', 'Bridge', 'Booth'].forEach(function (x) { places[x] = 1; });
-    var html = '<h2>Lighting stock take</h2>' +
+    var places = {}; D.stages.forEach(function (s) { places[s.name] = 1; s.rig_positions.forEach(function (r) { places[r.name] = 1; }); }); ['Store Room', 'Repair pile', 'Bridge', 'Booth', 'Backstage', 'Stage', 'Green room'].forEach(function (x) { places[x] = 1; });
+    var html = '<div class="chips" style="margin-top:4px">' + [['light', 'Lighting'], ['audio', 'Audio']].map(function (c) { return '<button type="button" data-dept="' + c[0] + '" class="' + (ST.dept === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+      '<h2>' + (ST.dept === 'audio' ? 'Audio' : 'Lighting') + ' stock take</h2>' +
       '<div class="prog"><i style="width:' + (all.length ? Math.round(100 * found / all.length) : 0) + '%"></i></div>' +
       '<p class="muted">Found ' + found + ' of ' + all.length + ' · faulty/in repair ' + nBad + ' · missing ' + nMiss + ' · planned location set ' + nPlan + '</p>' +
       '<p class="muted" style="font-size:12px">Tick each unit when you find it, set its condition and where it actually was, then where it should live. Changes save as you go.</p>' +
       '<div class="chips">' + [['all', 'All'], ['todo', 'To find'], ['bad', 'Faulty / missing'], ['noplan', 'No planned location']].map(function (c) { return '<button type="button" data-f="' + c[0] + '" class="' + (ST.filter === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') +
       '<input id="st-q" placeholder="Search…" value="' + esc(ST.q) + '" style="flex:1;min-width:120px"></div>' +
       '<datalist id="st-places">' + Object.keys(places).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist>';
-    D.fixture_types.forEach(function (ft) {
+    var lastCat = null, types = D.fixture_types.filter(inDept);
+    if (ST.dept === 'audio') types = types.slice().sort(function (a, b) { return (AUDIO_CATS.indexOf(a.category) - AUDIO_CATS.indexOf(b.category)) || String(a.model).localeCompare(String(b.model)); });
+    types.forEach(function (ft) {
       var units = unitsOf(ft.id); if (!units.length && ST.filter !== 'all') return;
       var shown = units.filter(itemMatches); if (!shown.length && (ST.filter !== 'all' || ST.q)) return;
-      var f = units.filter(function (x) { return x.found; }).length, open = ST.open[ft.id] != null ? ST.open[ft.id] : (ft.category !== 'led_panel' || ST.filter !== 'all');
-      var modes = (ft.dmx_modes || []).map(function (m) { return m.name; });
+      var f = units.filter(function (x) { return x.found; }).length, open = ST.open[ft.id] != null ? ST.open[ft.id] : ((ft.category !== 'led_panel' && !isAudio(ft)) || ST.filter !== 'all' || !!ST.q);
+      var modes = (ft.dmx_modes || []).map(function (m) { return m.name; }), au = isAudio(ft);
+      if (au && ft.category !== lastCat) { lastCat = ft.category; html += '<h3 style="margin:14px 0 4px;font-size:14px">' + esc((CAT[ft.category] || CAT.audio_other)[1]) + '</h3>'; }
       html += '<details class="grp" data-ft="' + ft.id + '"' + (open ? ' open' : '') + '><summary><span><i class="sw" style="background:' + catCol(ft) + '"></i>' + esc(ft.model) +
         ' <small>' + esc(ft.manufacturer || '') + '</small></span><small>' + f + '/' + units.length + ' found · ' + ft.in_service + ' working</small></summary>' +
-        '<div class="dims"><div><label>Width m</label><input data-dim="width_m" type="number" step="0.01" value="' + (ft.width_m == null ? '' : ft.width_m) + '"' + ro + '></div>' +
+        (au && ft.notes ? '<p class="muted" style="font-size:12px;margin:4px 0">' + esc(ft.notes) + '</p>' : '') +
+        '<div class="dims">' + (au ? '' : '<div><label>Width m</label><input data-dim="width_m" type="number" step="0.01" value="' + (ft.width_m == null ? '' : ft.width_m) + '"' + ro + '></div>' +
         '<div><label>Height m</label><input data-dim="height_m" type="number" step="0.01" value="' + (ft.height_m == null ? '' : ft.height_m) + '"' + ro + '></div>' +
-        '<div><label>Depth m</label><input data-dim="depth_m" type="number" step="0.01" value="' + (ft.depth_m == null ? '' : ft.depth_m) + '"' + ro + '></div>' +
+        '<div><label>Depth m</label><input data-dim="depth_m" type="number" step="0.01" value="' + (ft.depth_m == null ? '' : ft.depth_m) + '"' + ro + '></div>') +
         '<div><label>Weight kg</label><input data-dim="weight_kg" type="number" step="0.1" value="' + (ft.weight_kg == null ? '' : ft.weight_kg) + '"' + ro + '></div>' +
         '<div><label>Power W</label><input data-dim="power_w" type="number" step="1" value="' + (ft.power_w == null ? '' : ft.power_w) + '"' + ro + '></div>' +
         (ft.category === 'led_panel' ? '<div><label>Pixels wide</label><input data-dim="px_w" type="number" step="1" min="1" value="' + (ft.px_w == null ? '' : ft.px_w) + '"' + ro + '></div><div><label>Pixels high</label><input data-dim="px_h" type="number" step="1" min="1" value="' + (ft.px_h == null ? '' : ft.px_h) + '"' + ro + '></div>' : '') + '</div>' +
@@ -1670,15 +1682,21 @@
             '<div><label>Planned location</label><input data-k="planned_location" list="st-places" value="' + esc(si.planned_location || '') + '"' + ro + '></div>' +
             '<div><label>Planned use</label><input data-k="planned_use" value="' + esc(si.planned_use || '') + '"' + ro + '></div>' +
             '<div><label>Asset tag</label><input data-k="asset_tag" value="' + esc(si.asset_tag || '') + '"' + ro + '></div>' +
-            '<div><label>Universe / address</label><div style="display:flex;gap:4px"><input data-k="default_universe" type="number" min="1" value="' + (si.default_universe || '') + '"' + ro + '><input data-k="default_address" type="number" min="1" max="512" value="' + (si.default_address || '') + '"' + ro + '></div></div>' +
+            (au ? '' : '<div><label>Universe / address</label><div style="display:flex;gap:4px"><input data-k="default_universe" type="number" min="1" value="' + (si.default_universe || '') + '"' + ro + '><input data-k="default_address" type="number" min="1" max="512" value="' + (si.default_address || '') + '"' + ro + '></div></div>') +
             (modes.length ? '<div><label>Mode</label><select data-k="default_mode"' + ro + '><option value=""></option>' + modes.map(function (m) { return '<option' + (m === si.default_mode ? ' selected' : '') + '>' + esc(m) + '</option>'; }).join('') + '</select></div>' : '') +
             '<div style="grid-column:1 / -1"><label>Notes</label><input data-k="notes" value="' + esc(si.notes || '') + '"' + ro + '></div>' +
             '<div style="grid-column:1 / -1" class="muted">' + (use && use.length ? 'Placed in: ' + esc(use.join(', ')) : 'Not placed in any layout') + ' <span class="saved"></span></div></div>';
         }).join('') +
         (ro ? '' : '<div class="item"><button type="button" data-add="' + ft.id + '">+ Add a unit we found that isn\'t listed</button></div>') + '</details>';
     });
+    if (ST.dept === 'audio' && !ro) html += '<details class="grp" id="st-newtype"><summary><span>+ Add gear that isn\'t on the list</span><small>stands, cables, anything else</small></summary>' +
+      '<div class="item"><div><label>Type</label><select id="nt-cat">' + AUDIO_CATS.map(function (k) { return '<option value="' + k + '">' + esc(CAT[k][1]) + '</option>'; }).join('') + '</select></div>' +
+      '<div><label>Make</label><input id="nt-mfr" placeholder="e.g. K&amp;M"></div><div><label>Model / name</label><input id="nt-model" placeholder="e.g. 210/9 boom stand"></div>' +
+      '<div><label>How many found</label><input id="nt-qty" type="number" min="0" max="200" value="1"></div><div><label>Found at</label><input id="nt-at" list="st-places"></div>' +
+      '<div style="grid-column:1 / -1"><button type="button" id="nt-go">Add</button></div></div></details>';
     box.innerHTML = html;
     // wiring
+    Array.prototype.forEach.call(box.querySelectorAll('.chips [data-dept]'), function (b) { b.onclick = function () { ST.dept = b.getAttribute('data-dept'); ST.filter = 'all'; ST.q = ''; renderStock(); }; });
     Array.prototype.forEach.call(box.querySelectorAll('.chips [data-f]'), function (b) { b.onclick = function () { ST.filter = b.getAttribute('data-f'); renderStock(); }; });
     $('st-q').oninput = function () { var v = this.value.trim().toLowerCase(); clearTimeout(ST.t); ST.t = setTimeout(function () { ST.q = v; renderStock(); var q = $('st-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); };
     Array.prototype.forEach.call(box.querySelectorAll('details.grp'), function (d) { d.addEventListener('toggle', function () { ST.open[d.getAttribute('data-ft')] = d.open; }); });
@@ -1713,6 +1731,14 @@
         });
       };
     });
+    if ($('nt-go')) $('nt-go').onclick = function () {
+      var model = $('nt-model').value.trim(); if (!model) { flashStock('Give it a model or name first.'); return; }
+      callStock('type_add', { category: $('nt-cat').value, manufacturer: $('nt-mfr').value, model: model, qty: $('nt-qty').value, found_at: $('nt-at').value }).then(function (r) {
+        if (!r.ok) { flashStock(errText(r)); return; }
+        var ft = r.type; ft.dmx_modes = ft.dmx_modes || []; D.fixture_types.push(ft); (r.items || []).forEach(function (x) { stock.push(x); });
+        recount(); ST.open[ft.id] = true; renderStock(); flashStock('Added ' + model + '.', 'ok');
+      }).catch(function (e) { flashStock('Save failed: ' + e.message); });
+    };
   }
   function flashStock(msg, kind) {
     var n = document.createElement('div'); n.className = 'note ' + (kind || 'bad'); n.textContent = msg;

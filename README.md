@@ -11,3 +11,5 @@ Coordinates are in metres. x runs left (−) to right (+) as seen from the audie
 Rotation: `rotation_deg` is the turn seen from above, `tilt_deg` pitches the face down or up, and `roll_deg` spins a fixture on the spot as seen front-on.
 
 LED pixels: each panel type carries `px_w` × `px_h` (set on the Stock page). Panels touching edge to edge count as one screen, and etherCON runs give the pixels on each data run.
+
+Audio stock take: audio gear lives in `stage.fixture_types` with an `audio_*` category (desk, stage box, amp, PA speaker, monitoring, IEM, wireless, wired mic, DI / interface, backline, stand, cable, other). It shows on the Stock page under the Audio tab, is never placed on a layout, and crew can add new gear types there (`stage_stock` action `type_add`). Seeded Dec 2026 from the Patch Lists sheet and the hire Technical Specifications (rev 1-2025); items where the two disagree carry a note to confirm.
