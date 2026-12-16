@@ -88,6 +88,31 @@
   #stockview[hidden] { display:none; }
   #app.stock main { display:none; } #app.stock #sel-stage, #app.stock #sel-layout, #app.stock #b-cables, #app.stock #b-new, #app.stock #b-rename, #app.stock #b-del, #app.stock #b-save, #app.stock #dirty { display:none; }
   #b-stock.on { background:var(--ink); color:var(--bg); }
+  #patchview { overflow:auto; padding:8px 12px 40px; } #patchview[hidden] { display:none; }
+  #app.patch main { display:none; } #app.patch #b-cables, #app.patch #b-new, #app.patch #b-rename, #app.patch #b-del { display:none; }
+  #b-patch.on { background:var(--ink); color:var(--bg); }
+  .ptop { display:flex; justify-content:space-between; align-items:center; gap:8px; } .ptop h2 { margin:6px 0; }
+  .chips .sep { width:12px; } .pchk { display:flex; align-items:center; gap:4px; margin:0; font-weight:500; }
+  .pkey { display:flex; gap:12px; flex-wrap:wrap; font-size:13px; margin:4px 0 8px; } .pkey i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+  .pwrap { overflow-x:auto; }
+  .ptab { border-collapse:collapse; font-size:13px; min-width:100%; }
+  .ptab th { text-align:left; font-size:12px; color:var(--muted); padding:4px 6px; border-bottom:2px solid var(--soft2); white-space:nowrap; position:sticky; top:0; background:var(--bg); }
+  .ptab td { padding:3px 6px; border-bottom:1px solid var(--soft2); vertical-align:middle; white-space:nowrap; }
+  .ptab th.arw::before, .ptab td.arw::before { content:'→'; color:var(--muted); margin-right:6px; font-weight:700; }
+  .ptab input:not([type=checkbox]), .ptab select { padding:3px 5px; font-size:13px; margin:0 2px 0 0; }
+  .ptab select { max-width:13em; }
+  .ptab tr.sel td { background:var(--warn-bg); } .ptab tr.done td { opacity:.55; } .ptab tr[data-lid] { cursor:pointer; }
+  .pdev { border-left:5px solid; padding-left:5px; display:inline-flex; gap:2px; }
+  .pdesk { display:inline-block; border-radius:8px; padding:2px; } .pdesk input { font-weight:700; text-align:center; }
+  .pact button { padding:2px 6px; margin-right:3px; }
+  .onlyprint { display:none; }
+  @media print {
+    #app > header, #warnbar, main, #stockview, .noprint { display:none !important; }
+    #app, #patchview { display:block !important; height:auto; overflow:visible; padding:0; }
+    .onlyprint { display:block; } .onlyprint h2 { margin:0 0 4px; } .onlyprint h3 { margin:12px 0 4px; }
+    .onlyprint .ptab { width:100%; font-size:11px; } .onlyprint .ptab th { position:static; color:#000; } .onlyprint td, .onlyprint th { border:1px solid #999 !important; padding:3px 5px; }
+  }
+
   .prog { height:10px; background:var(--soft2); border-radius:6px; overflow:hidden; margin:6px 0 4px; } .prog i { display:block; height:100%; background:var(--ok-ink); }
   .chips { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; } .chips button { padding:4px 10px; font-weight:500; } .chips button.on { background:var(--ink); color:var(--bg); }
   .grp { border:2px solid var(--soft2); border-radius:10px; margin:10px 0; }
@@ -154,6 +179,7 @@
     <select id="sel-stage" aria-label="Stage"></select>
     <select id="sel-layout" aria-label="Layout"></select>
     <button id="b-stock" type="button">Stock</button>
+    <button id="b-patch" type="button">Patch</button>
     <button id="b-cables" type="button">Cables</button>
     <button id="b-new" type="button">New layout</button>
     <button id="b-rename" type="button">Rename</button>
@@ -187,6 +213,7 @@
     <aside class="right" id="inspector"></aside>
   </main>
   <section id="stockview" hidden></section>
+  <section id="patchview" hidden></section>
 </div>
 
 <script>
@@ -202,7 +229,7 @@
   var key = null, pin = null, hiddenAt = null;
   var D = null;          // bootstrap data
   var stock = [];        // stock items
-  var S = { stage: null, layout: null, placements: [], cables: [], sel: null, multi: [], ignore: null, armed: null, dirty: false, view: 'top' };
+  var S = { stage: null, layout: null, placements: [], cables: [], patch: [], sel: null, multi: [], ignore: null, armed: null, dirty: false, view: 'top' };
 
   function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -794,6 +821,7 @@
       }
       svg.appendChild(g);
     });
+    if (name === 'top') drawPatch(svg, fs, C);
     if (CM.on && CM.anchor && CM.anchor.src) {
       var ap = CM.anchor.src.pos; svg.appendChild(svgEl('circle', { cx: ap[V.a], cy: -ap[V.b], r: 0.15, fill: 'none', stroke: CABLE[CM.kind].col, 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
     }
@@ -1143,6 +1171,7 @@
     svg.addEventListener('pointerdown', function (ev) {
       if (Object.keys(ptrs).length > 1) return;
       var q = svgPoint(svg, ev), canEdit = D.me.role !== 'viewer';
+      if (!CM.on && patchPointerDown(name, svg, ev, q)) return;
       var th0 = ev.target.closest('[data-tilt]');
       if (th0 && canEdit && !CM.on) { drag = { name: name, svg: svg, pid: th0.getAttribute('data-tilt'), tilt: true, moved: false }; svg.setPointerCapture(ev.pointerId); return; }
       var ro0 = ev.target.closest('[data-roll]');
@@ -1195,11 +1224,12 @@
     var endPtr = function (ev) {
       delete ptrs[ev.pointerId];
       if (pinch) { if (Object.keys(ptrs).length < 2) pinch = null; pan = null; return; }
-      if (pan) { var tapped = !pan.moved; pan = null; if (tapped && ev.type === 'pointerup') { S.sel = null; S.multi = []; render(); } }
+      if (pan) { var tapped = !pan.moved; pan = null; if (tapped && ev.type === 'pointerup') { S.sel = null; S.multi = []; PV.sel = null; render(); } }
     };
     svg.addEventListener('pointerup', endPtr); svg.addEventListener('pointercancel', endPtr);
     svg.addEventListener('pointermove', function (ev) {
       if (!drag || drag.svg !== svg || pinch) return;
+      if (drag.patch) { patchDragMove(svg, ev); return; }
       var p = S.placements.find(function (x) { return x.id === drag.pid; }); if (!p) return;
       if (drag.tilt) {
         var Vt = VIEWS[name], ct = world(p), qt = svgPoint(svg, ev), yrt = yawOf(p) * Math.PI / 180, fat = Vt.a === 0 ? Math.sin(yrt) : -Math.cos(yrt);
@@ -1378,7 +1408,10 @@
     });
     if (S.cables.length) w = w.concat(gear().warn);
     dataRuns().forEach(function (r) { if (r.px > LED_PORT_PX) w.push('LED data run from ' + r.label + ' carries ' + nf(r.px) + ' px — over the usual ' + nf(LED_PORT_PX) + ' px for one processor port. Split it, or check your processor.'); });
-    $('warnbar').innerHTML = w.map(function (t) { return '<div class="note bad">' + esc(t) + '</div>'; }).join('');
+    var pl = PV.sel && S.patch.find(function (l) { return l.id === PV.sel; });
+    $('warnbar').innerHTML = (pl ? '<div class="note ok"><b>Ch ' + esc(pl.desk_ch || '?') + '</b> · ' + esc(chain(pl)) + '</div>' : '') +
+      w.map(function (t) { return '<div class="note bad">' + esc(t) + '</div>'; }).join('') +
+      patchWarnings().map(function (t) { return '<div class="note warn">Patch: ' + esc(t) + '</div>'; }).join('');
   }
   var flashT = null;
   function flash(msg, kind) {
@@ -1746,6 +1779,7 @@
   }
   function toggleStock() {
     if (!ST.on && S.dirty && !confirm('You have unsaved layout changes. Open Stock anyway? (They stay in this tab until you come back and save.)')) return;
+    if (!ST.on && PV.on) togglePatch();
     ST.on = !ST.on; $('app').classList.toggle('stock', ST.on); $('stockview').hidden = !ST.on; $('b-stock').classList.toggle('on', ST.on);
     if (ST.on) {
       renderStock();
@@ -1753,6 +1787,206 @@
     } else render();
   }
   $('b-stock').onclick = toggleStock;
+
+  // ---------------- patch list ----------------
+  // One patch per layout (stage.patch_lines). Each row reads in signal order — source on stage → mic/DI → stage socket → stagebox input → desk channel —
+  // so anyone can follow a channel back to the desk. Inputs show on the top view as numbered dots (outputs as squares), coloured by stagebox.
+  var PV = { on: false, io: 'in', sort: 'desk', dots: true, arm: null, sel: null, checked: {} };
+  var DEV_COLS = ['#1f5fd1', '#c2410c', '#0f766e', '#7c3aed', '#b45309', '#be185d', '#4d7c0f'];
+  var PATCH_CATS = ['audio_mic', 'audio_wireless', 'audio_di', 'audio_backline', 'audio_iem', 'audio_monitor', 'audio_speaker', 'audio_other'];
+  function devices() { var o = []; S.patch.forEach(function (l) { var d = (l.device || '').trim(); if (d && o.indexOf(d) < 0) o.push(d); }); return o; }
+  function devCol(dev) { var i = devices().indexOf((dev || '').trim()); return i < 0 ? '#777' : DEV_COLS[i % DEV_COLS.length]; }
+  function chKey(v) { var s = String(v == null ? '' : v).trim(), m = s.match(/^(\D*?)\s*(\d+)/); return m ? [m[1].toLowerCase(), +m[2], s] : [s.toLowerCase() || '~', 99999, s]; }
+  function cmpCh(a, b) { var x = chKey(a), y = chKey(b); return x[0].localeCompare(y[0]) || (x[1] - y[1]) || x[2].localeCompare(y[2]); }
+  function ptype(l) { return l.fixture_type_id ? ftype(l.fixture_type_id) : null; }
+  function gearName(l) { var f = ptype(l); return f ? ((f.manufacturer ? f.manufacturer + ' ' : '') + f.model) : ''; }
+  function chain(l) {   // the trail from stage to desk, in words
+    var bits = [(l.name || 'Line') + (l.who ? ' (' + l.who + ')' : '')];
+    if (gearName(l)) bits.push(gearName(l) + (l.phantom ? ' +48V' : ''));
+    if (l.line) bits.push('socket ' + l.line);
+    if (l.device || l.device_in) bits.push((l.device || 'box') + (l.device_in ? ' ' + (l.io === 'out' ? 'out ' : 'in ') + l.device_in : ''));
+    bits.push('desk ' + (l.desk_ch || '?'));
+    return l.io === 'out' ? bits.reverse().join(' → ') : bits.join(' → ');
+  }
+  function patchRows(io) {
+    var rows = S.patch.filter(function (l) { return (l.io || 'in') === (io || PV.io); });
+    if (PV.sort === 'box') rows.sort(function (a, b) { return devices().indexOf(a.device) - devices().indexOf(b.device) || cmpCh(a.device_in, b.device_in) || cmpCh(a.desk_ch, b.desk_ch); });
+    else if (PV.sort === 'stage') rows.sort(function (a, b) { var ax = a.x == null ? 99 : +a.x, bx = b.x == null ? 99 : +b.x; return ax - bx || (+a.y || 0) - (+b.y || 0) || cmpCh(a.desk_ch, b.desk_ch); });
+    else rows.sort(function (a, b) { return cmpCh(a.desk_ch, b.desk_ch) || (a.sort - b.sort); });
+    return rows;
+  }
+  function patchWarnings() {
+    var w = [], seen = {};
+    S.patch.forEach(function (l) {
+      var k1 = (l.io || 'in') + '|desk|' + String(l.desk_ch || '').trim().toLowerCase();
+      if (l.desk_ch) { if (seen[k1]) w.push('Desk ' + l.desk_ch + ' is used twice (' + seen[k1] + ' and ' + (l.name || '?') + ').'); else seen[k1] = l.name || '?'; }
+      var ln = String(l.line || '').trim(), skip = !ln || /^(rf|tbc|direct|-)$/i.test(ln);
+      var k2 = (l.io || 'in') + '|sock|' + (l.device || '') + '|' + ln.toLowerCase();
+      if (!skip) { if (seen[k2]) w.push('Socket ' + ln + ' is used twice (' + seen[k2] + ' and ' + (l.name || '?') + ').'); else seen[k2] = l.name || '?'; }
+    });
+    var use = {};   // stereo L/R pairs on the same box (ProD2, interfaces, headphone amps) count once
+    S.patch.forEach(function (l) {
+      if (!l.fixture_type_id) return; var nm = String(l.name || '');
+      if (/\bR$/.test(nm) && S.patch.some(function (o) { return o !== l && o.fixture_type_id === l.fixture_type_id && String(o.name || '') === nm.replace(/R$/, 'L'); })) return;
+      if (/\b(track|click)\b/i.test(nm) && S.patch.some(function (o) { return o !== l && o.fixture_type_id === l.fixture_type_id && /\b(track|click)\b/i.test(o.name || '') && S.patch.indexOf(o) < S.patch.indexOf(l); })) return;
+      use[l.fixture_type_id] = (use[l.fixture_type_id] || 0) + 1;
+    });
+    Object.keys(use).forEach(function (id) { var f = ftype(id); if (f && use[id] > (f.in_service || 0)) w.push('Patch uses ' + use[id] + ' × ' + f.model + ' but only ' + (f.in_service || 0) + ' are in service.'); });
+    return w;
+  }
+  function markDirty() { S.dirty = true; $('dirty').hidden = false; }
+  function gearOptions(sel) {
+    var html = '<option value="">—</option>', types = D.fixture_types.filter(function (f) { return PATCH_CATS.indexOf(f.category) >= 0; });
+    PATCH_CATS.forEach(function (cat) {
+      var t = types.filter(function (f) { return f.category === cat; }); if (!t.length) return;
+      html += '<optgroup label="' + esc(cat.replace('audio_', '').replace('di', 'DI / interface').replace('iem', 'IEM')) + '">' + t.map(function (f) {
+        return '<option value="' + f.id + '"' + (f.id === sel ? ' selected' : '') + '>' + esc((f.manufacturer ? f.manufacturer + ' ' : '') + f.model) + '</option>';
+      }).join('') + '</optgroup>';
+    });
+    return html;
+  }
+  function renderPatch() {
+    var box = $('patchview'), ro = D.me.role === 'viewer' ? ' disabled' : '';
+    if (!S.layout) { box.innerHTML = '<p class="muted" style="margin-top:12px">Choose a layout first — each layout has its own patch list.</p>'; return; }
+    var rows = patchRows(), ins = S.patch.filter(function (l) { return (l.io || 'in') === 'in'; }), outs = S.patch.length - ins.length;
+    var ph = ins.filter(function (l) { return l.phantom; }).length, warns = patchWarnings(), ticked = rows.filter(function (l) { return PV.checked[l.id]; }).length;
+    var others = D.layouts.filter(function (l) { return l.id !== S.layout.id; });
+    var html = '<div class="noprint">' +
+      '<div class="ptop"><h2>Patch · ' + esc(S.layout.name) + '</h2><button type="button" id="pv-back">Back to plot</button></div>' +
+      '<p class="muted" style="margin:2px 0 6px">' + ins.length + ' inputs · ' + outs + ' outputs · ' + ph + ' on phantom. Read each row left to right to follow a channel from the stage back to the desk. Tap a row to find it on the plot.</p>' +
+      '<div class="chips">' + [['in', 'Inputs'], ['out', 'Outputs']].map(function (c) { return '<button type="button" data-io="' + c[0] + '" class="' + (PV.io === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') +
+      '<span class="sep"></span>' + [['desk', 'Desk order'], ['box', 'Stagebox order'], ['stage', 'Stage, left → right']].map(function (c) { return '<button type="button" data-sort="' + c[0] + '" class="' + (PV.sort === c[0] ? 'on' : '') + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+      '<div class="chips">' + (ro ? '' : '<button type="button" id="pv-add">+ Add line</button>') +
+      (ro || !others.length ? '' : '<select id="pv-copy"><option value="">Copy patch from…</option>' + others.map(function (l) { return '<option value="' + l.id + '">' + esc(l.name) + '</option>'; }).join('') + '</select>') +
+      '<label class="pchk"><input type="checkbox" id="pv-dots"' + (PV.dots ? ' checked' : '') + '> Dots on plot</label>' +
+      '<button type="button" id="pv-clear"' + (ticked ? '' : ' disabled') + '>Clear line-check ticks (' + ticked + '/' + rows.length + ')</button>' +
+      '<button type="button" id="pv-print">Print</button></div>' +
+      (devices().length ? '<div class="pkey">' + devices().map(function (d) { return '<span><i style="background:' + devCol(d) + '"></i>' + esc(d) + '</span>'; }).join('') + '</div>' : '') +
+      warns.map(function (t) { return '<div class="note warn">' + esc(t) + '</div>'; }).join('') + '</div>';
+    var isOut = PV.io === 'out';
+    var head = isOut ? ['✓', 'Desk', 'Box · out', 'Socket', 'Amp / wedge / IEM', 'Feeds', 'Where', 'Notes', '']
+                     : ['✓', 'Source', 'Mic / DI', '48V', 'Stand', 'Socket', 'Box · in', 'Desk', 'Notes', ''];
+    html += '<div class="pwrap noprint"><table class="ptab"><thead><tr>' + head.map(function (h, i) { return '<th' + (/^(Socket|Box|Desk)/.test(h) ? ' class="arw"' : '') + '>' + h + '</th>'; }).join('') + '</tr></thead><tbody>';
+    rows.forEach(function (l) {
+      var col = devCol(l.device), placed = l.x != null && l.y != null;
+      var inp = function (k, w, ph2) { return '<input data-k="' + k + '" value="' + esc(l[k] == null ? '' : l[k]) + '" style="width:' + w + '"' + (ph2 ? ' placeholder="' + ph2 + '"' : '') + ro + '>'; };
+      var tick = '<td><input type="checkbox" data-tick' + (PV.checked[l.id] ? ' checked' : '') + ' aria-label="Line checked"></td>';
+      var gear = '<td><select data-k="fixture_type_id"' + ro + '>' + gearOptions(l.fixture_type_id) + '</select></td>';
+      var boxc = '<td class="arw"><span class="pdev" style="border-color:' + col + '">' + inp('device', '7.5em', 'D-Rack') + inp('device_in', '3.2em', '#') + '</span></td>';
+      var desk = '<td class="arw"><b class="pdesk" style="background:' + col + '">' + inp('desk_ch', '3.6em', 'ch') + '</b></td>';
+      var pin = '<td class="pact"><button type="button" data-pin title="' + (placed ? 'Move its dot on the plot' : 'Put it on the plot') + '">' + (placed ? '📍' : '＋📍') + '</button>' + (ro ? '' : '<button type="button" data-del title="Remove line">✕</button>') + '</td>';
+      html += '<tr data-lid="' + l.id + '" class="' + (PV.sel === l.id ? 'sel ' : '') + (PV.checked[l.id] ? 'done' : '') + '">' + tick +
+        (isOut
+          ? desk + boxc + '<td class="arw">' + inp('line', '5em', 'C15') + '</td>' + gear + '<td>' + inp('who', '8em', 'who') + '</td><td>' + inp('name', '9em', 'e.g. Drums ears') + '</td>'
+          : '<td>' + inp('name', '8.5em', 'e.g. Kick In') + inp('who', '6.5em', 'who') + '</td>' + gear +
+            '<td><input type="checkbox" data-k="phantom"' + (l.phantom ? ' checked' : '') + ro + ' aria-label="Phantom power"></td><td>' + inp('stand', '6.5em') + '</td>' +
+            '<td class="arw">' + inp('line', '4.2em', 'C1') + '</td>' + boxc + desk) +
+        '<td>' + inp('notes', '12em') + '</td>' + pin + '</tr>';
+    });
+    if (!rows.length) html += '<tr><td colspan="' + head.length + '" class="muted" style="padding:14px">No ' + (isOut ? 'outputs' : 'inputs') + ' yet.' + (ro ? '' : ' Add a line, or copy the patch from another layout.') + '</td></tr>';
+    html += '</tbody></table></div>';
+    // print sheet: both sides, desk order, plain text
+    html += '<div class="onlyprint"><h2>' + esc(S.layout.name) + ' — patch</h2>' + ['in', 'out'].map(function (io) {
+      var r = S.patch.filter(function (l) { return (l.io || 'in') === io; }).sort(function (a, b) { return cmpCh(a.desk_ch, b.desk_ch); });
+      if (!r.length) return '';
+      return '<h3>' + (io === 'in' ? 'Inputs' : 'Outputs') + '</h3><table class="ptab"><thead><tr><th>Desk</th><th>Name</th><th>Who</th><th>Mic / DI</th><th>48V</th><th>Stand</th><th>Socket</th><th>Box · ' + io + '</th><th>Notes</th><th>✓</th></tr></thead><tbody>' +
+        r.map(function (l) { return '<tr><td><b>' + esc(l.desk_ch) + '</b></td><td>' + esc(l.name) + '</td><td>' + esc(l.who) + '</td><td>' + esc(gearName(l)) + '</td><td>' + (l.phantom ? '48V' : '') + '</td><td>' + esc(l.stand) + '</td><td>' + esc(l.line) + '</td><td>' + esc((l.device || '') + ' ' + (l.device_in || '')) + '</td><td>' + esc(l.notes) + '</td><td>☐</td></tr>'; }).join('') + '</tbody></table>';
+    }).join('') + '</div>';
+    box.innerHTML = html;
+
+    $('pv-back').onclick = togglePatch;
+    Array.prototype.forEach.call(box.querySelectorAll('[data-io]'), function (b) { b.onclick = function () { PV.io = b.getAttribute('data-io'); renderPatch(); }; });
+    Array.prototype.forEach.call(box.querySelectorAll('[data-sort]'), function (b) { b.onclick = function () { PV.sort = b.getAttribute('data-sort'); renderPatch(); }; });
+    $('pv-dots').onchange = function () { PV.dots = this.checked; };
+    $('pv-clear').onclick = function () { rows.forEach(function (l) { delete PV.checked[l.id]; }); renderPatch(); };
+    $('pv-print').onclick = function () { window.print(); };
+    if ($('pv-add')) $('pv-add').onclick = function () {
+      var same = S.patch.filter(function (l) { return (l.io || 'in') === PV.io; }), cnt = {}, dev = 'D-Rack';
+      same.forEach(function (l) { if (l.device) { cnt[l.device] = (cnt[l.device] || 0) + 1; if (cnt[l.device] > (cnt[dev] || 0)) dev = l.device; } });
+      var nums = same.map(function (l) { return chKey(l.desk_ch); }).filter(function (k) { return k[0] === '' && k[1] < 99999; }).map(function (k) { return k[1]; });
+      var next = nums.length ? Math.max.apply(null, nums) + 1 : 1;
+      var l = { id: uuid(), io: PV.io, sort: S.patch.length + 1, desk_ch: String(next), device: dev, device_in: String(next), name: '', who: '', phantom: false, x: null, y: null };
+      S.patch.push(l); PV.sel = l.id; markDirty(); renderPatch();
+      var row = box.querySelector('tr[data-lid="' + l.id + '"] input[data-k="name"]'); if (row) row.focus();
+    };
+    if ($('pv-copy')) $('pv-copy').onchange = function () {
+      var id = this.value; if (!id) return;
+      if (S.patch.length && !confirm('Replace this layout\'s ' + S.patch.length + ' patch lines with the patch from "' + this.options[this.selectedIndex].text + '"?')) { this.value = ''; return; }
+      call('layout_get', { layout_id: id }).then(function (r) {
+        if (!r.ok) { flash(errText(r), 'bad'); return; }
+        S.patch = (r.patch || []).map(function (l) { var c = Object.assign({}, l); c.id = uuid(); delete c.layout_id; return c; });
+        PV.checked = {}; markDirty(); renderPatch(); flash('Copied ' + S.patch.length + ' lines. Save to keep them.', 'ok');
+      });
+    };
+    Array.prototype.forEach.call(box.querySelectorAll('tbody tr[data-lid]'), function (tr) {
+      var l = S.patch.find(function (x) { return x.id === tr.getAttribute('data-lid'); });
+      tr.addEventListener('click', function (ev) { if (ev.target.closest('input,select,button')) return; PV.sel = l.id; renderPatch(); flash(chain(l), 'ok'); });
+      Array.prototype.forEach.call(tr.querySelectorAll('[data-k]'), function (el) {
+        el.addEventListener('focus', function () { if (PV.sel !== l.id) { PV.sel = l.id; Array.prototype.forEach.call(box.querySelectorAll('tr.sel'), function (t) { t.classList.remove('sel'); }); tr.classList.add('sel'); } });
+        el.addEventListener('change', function () {
+          var k = el.getAttribute('data-k');
+          l[k] = el.type === 'checkbox' ? el.checked : (el.value.trim() === '' ? null : el.value.trim());
+          if (k === 'desk_ch' && l.io !== 'out' && !l.device_in) l.device_in = l.desk_ch;
+          markDirty(); renderPatch();
+        });
+      });
+      tr.querySelector('[data-tick]').onchange = function () { if (this.checked) PV.checked[l.id] = true; else delete PV.checked[l.id]; tr.classList.toggle('done', this.checked); };
+      tr.querySelector('[data-pin]').onclick = function () { PV.arm = l.id; PV.sel = l.id; PV.dots = true; togglePatch(); flash('Tap the top view where ' + (l.name || 'this line') + ' goes.', 'warn'); };
+      var del = tr.querySelector('[data-del]'); if (del) del.onclick = function () { if (!confirm('Remove ' + (l.name || 'this line') + '?')) return; S.patch = S.patch.filter(function (x) { return x !== l; }); markDirty(); renderPatch(); };
+    });
+  }
+  function togglePatch() {
+    if (ST.on) toggleStock();
+    PV.on = !PV.on; $('app').classList.toggle('patch', PV.on); $('patchview').hidden = !PV.on; $('b-patch').classList.toggle('on', PV.on);
+    if (PV.on) renderPatch(); else render();
+  }
+  $('b-patch').onclick = togglePatch;
+  // dots on the top view: stacked side by side where several lines share a spot (e.g. Keys L/R)
+  function patchSpots(r) {
+    var g = {}, out = [];
+    S.patch.forEach(function (l) { if (l.x == null || l.y == null) return; var k = (+l.x).toFixed(2) + ',' + (+l.y).toFixed(2) + ',' + (l.io || 'in'); (g[k] = g[k] || []).push(l); });
+    Object.keys(g).forEach(function (k) { var ls = g[k].sort(function (a, b) { return cmpCh(a.desk_ch, b.desk_ch); }); ls.forEach(function (l, i) { out.push({ l: l, group: ls, dx: (i - (ls.length - 1) / 2) * (r || 0.15) * 2.2 }); }); });
+    return out;
+  }
+  function drawPatch(svg, fs, C) {
+    if (!PV.dots || !S.patch.length) return;
+    var R = Math.max(0.14, fs * 0.6), whoN = {};
+    S.patch.forEach(function (l) { if (l.who) whoN[l.who] = (whoN[l.who] || 0) + 1; });
+    var lab = function (l) { return (l.name || '') + (l.who && whoN[l.who] <= 2 ? ' · ' + l.who : ''); };
+    patchSpots(R).forEach(function (s) {
+      var l = s.l, x = +l.x + s.dx, y = +l.y, r = R, sel = PV.sel === l.id || PV.arm === l.id, col = devCol(l.device), out = l.io === 'out';
+      var g = svgEl('g', { 'data-patch': l.id, style: 'cursor:' + (D.me.role === 'viewer' ? 'pointer' : 'grab') });
+      g.appendChild(svgEl('title', {}, chain(l)));
+      if (sel) g.appendChild(svgEl('circle', { cx: x, cy: -y, r: r * 1.7, fill: 'none', stroke: C('--sel'), 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke' }));
+      g.appendChild(out ? svgEl('rect', { x: x - r, y: -y - r, width: 2 * r, height: 2 * r, rx: 0.03, fill: C('--bg'), stroke: col, 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' })
+                        : svgEl('circle', { cx: x, cy: -y, r: r, fill: col, stroke: C('--bg'), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }));
+      var t = String(l.desk_ch || '?'); if (out) t = t.replace(/^aux\s*/i, 'A');
+      g.appendChild(svgEl('text', { x: x, y: -y + r * 0.42, 'font-size': r * (t.length > 2 ? 0.85 : 1.15), 'font-weight': 700, 'text-anchor': 'middle', fill: out ? col : '#fff', 'pointer-events': 'none' }, t));
+      var lx = +l.x + (s.group.length - 1) * r * 1.1 + r * 1.4;
+      if (s.group[0] === l || sel) g.appendChild(svgEl('text', { x: lx, y: -y + fs * 0.3 + (sel && s.group[0] !== l ? fs * 0.9 : 0), 'font-size': fs * 0.85, 'font-weight': sel ? 700 : 400, fill: sel ? C('--sel') : C('--ink'), stroke: C('--bg'), 'stroke-width': fs * 0.15, 'paint-order': 'stroke', 'pointer-events': 'none' },
+        sel ? (l.name || '') + (l.who ? ' · ' + l.who : '') : (s.group.length > 1 ? (l.who || l.name || '') : lab(l))));
+      svg.appendChild(g);
+    });
+  }
+  function patchPointerDown(name, svg, ev, q) {   // returns true if it handled the tap
+    if (name !== 'top') return false;
+    var canEdit = D.me.role !== 'viewer';
+    if (PV.arm && canEdit) {
+      var l = S.patch.find(function (x) { return x.id === PV.arm; }); PV.arm = null;
+      if (l) { l.x = r2(q[0]); l.y = r2(q[1]); markDirty(); }
+      render(); return true;
+    }
+    var el = ev.target.closest && ev.target.closest('[data-patch]'); if (!el || !PV.dots) return false;
+    var id = el.getAttribute('data-patch'), sp = patchSpots(0.15).find(function (s) { return s.l.id === id; });
+    PV.sel = id; S.sel = null; S.multi = [];
+    if (canEdit) { drag = { name: name, svg: svg, patch: sp.group.map(function (l) { return l.id; }), q0: q, o: sp.group.map(function (l) { return [+l.x, +l.y]; }), moved: false }; svg.setPointerCapture(ev.pointerId); }
+    render(); return true;
+  }
+  function patchDragMove(svg, ev) {
+    var q = svgPoint(svg, ev), dx = q[0] - drag.q0[0], dy = q[1] - drag.q0[1]; if (!drag.moved && Math.hypot(dx, dy) < 0.04) return;
+    drag.patch.forEach(function (id, i) { var l = S.patch.find(function (x) { return x.id === id; }); if (!l) return; l.x = r2(Math.round((drag.o[i][0] + dx) / GRID) * GRID); l.y = r2(Math.round((drag.o[i][1] + dy) / GRID) * GRID); });
+    drag.moved = true; markDirty(); renderView('top');
+  }
 
   // ---------------- stages + layouts ----------------
   function fillStages() {
@@ -1763,7 +1997,7 @@
   }
   function setStage(id) {
     S.stage = D.stages.find(function (s) { return s.id === id; }); store('stage_designer_stage', id);
-    S.layout = null; S.placements = []; S.cables = []; S.sel = null; S.multi = []; S.dirty = false;
+    S.layout = null; S.placements = []; S.cables = []; S.patch = []; S.sel = null; S.multi = []; S.dirty = false;
     LV = { top: -1, front: -1, side: -1 }; ZV = { top: { k: 1, c: null }, front: { k: 1, c: null }, side: { k: 1, c: null } };
     fillLayouts();
   }
@@ -1775,12 +2009,12 @@
     $('b-rename').disabled = $('b-del').disabled = $('b-save').disabled = !selectId;
   }
   function openLayout(id) {
-    if (!id) { S.layout = null; S.placements = []; render(); return; }
+    if (!id) { S.layout = null; S.placements = []; S.patch = []; if (PV.on) renderPatch(); render(); return; }
     call('layout_get', { layout_id: id }).then(function (r) {
       if (!r.ok) { flash(errText(r), 'bad'); return; }
-      S.layout = r.layout; S.placements = r.placements; S.cables = r.cable_runs.map(function (c) { if (!c.from_placement_id && c.path && c.path.length) c.src_pos = c.path[0]; return c; }); S.sel = null; S.multi = []; S.selCable = null; CM.on = false; CM.anchor = null; S.dirty = false;
+      S.layout = r.layout; S.placements = r.placements; S.patch = r.patch || []; PV.sel = null; PV.arm = null; PV.checked = {}; S.cables = r.cable_runs.map(function (c) { if (!c.from_placement_id && c.path && c.path.length) c.src_pos = c.path[0]; return c; }); S.sel = null; S.multi = []; S.selCable = null; CM.on = false; CM.anchor = null; S.dirty = false;
       $('b-rename').disabled = $('b-del').disabled = $('b-save').disabled = false;
-      render();
+      if (PV.on) renderPatch(); render();
     }).catch(function (e) { flash('Could not load the layout. ' + e.message, 'bad'); });
   }
   $('sel-stage').onchange = function () {
@@ -1815,14 +2049,14 @@
     if (!S.layout) return;
     $('b-save').disabled = true;
     refreshCables();
-    var body = Object.assign({ layout_id: S.layout.id, expected_updated_at: S.layout.updated_at, placements: S.placements, cable_runs: S.cables }, extra || {});
+    var body = Object.assign({ layout_id: S.layout.id, expected_updated_at: S.layout.updated_at, placements: S.placements, cable_runs: S.cables, patch: S.patch.map(function (l, i) { var c = Object.assign({}, l); c.sort = i + 1; return c; }) }, extra || {});
     call('layout_save', body).then(function (r) {
       $('b-save').disabled = false;
       if (!r.ok) { flash(errText(r), 'bad'); return; }
       S.layout.updated_at = r.updated_at; S.dirty = false;
       var l = D.layouts.find(function (x) { return x.id === S.layout.id; }); if (l) l.name = S.layout.name;
       if (extra && extra.name) fillLayouts(S.layout.id);
-      render(); flash(r.over_allocated && r.over_allocated.length ? 'Saved — but over-allocated, see warnings.' : 'Saved.', r.over_allocated && r.over_allocated.length ? 'warn' : 'ok');
+      if (PV.on) renderPatch(); render(); flash(r.over_allocated && r.over_allocated.length ? 'Saved — but over-allocated, see warnings.' : 'Saved.', r.over_allocated && r.over_allocated.length ? 'warn' : 'ok');
     }).catch(function (e) { $('b-save').disabled = false; flash('Save failed: ' + e.message, 'bad'); });
   }
   $('b-save').onclick = function () { save(); };
