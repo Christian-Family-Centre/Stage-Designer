@@ -105,6 +105,7 @@
   .pdev { border-left:5px solid; padding-left:5px; display:inline-flex; gap:2px; }
   .pdesk { display:inline-block; border-radius:8px; padding:2px; } .pdesk input { font-weight:700; text-align:center; }
   .pact button { padding:2px 6px; margin-right:3px; }
+  .ptrace { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; } .ptrace button { padding:3px 10px; }
   .onlyprint { display:none; }
   @media print {
     #app > header, #warnbar, main, #stockview, .noprint { display:none !important; }
@@ -1409,7 +1410,8 @@
     if (S.cables.length) w = w.concat(gear().warn);
     dataRuns().forEach(function (r) { if (r.px > LED_PORT_PX) w.push('LED data run from ' + r.label + ' carries ' + nf(r.px) + ' px — over the usual ' + nf(LED_PORT_PX) + ' px for one processor port. Split it, or check your processor.'); });
     var pl = PV.sel && S.patch.find(function (l) { return l.id === PV.sel; });
-    $('warnbar').innerHTML = (pl ? '<div class="note ok"><b>Ch ' + esc(pl.desk_ch || '?') + '</b> · ' + esc(chain(pl)) + '</div>' : '') +
+    $('warnbar').innerHTML = (pl ? '<div class="note ok ptrace"><span><b>Ch ' + esc(pl.desk_ch || '?') + '</b> · ' + esc(chain(pl)) + '</span>' +
+      (D.me.role !== 'viewer' && pl.x != null ? '<button type="button" data-unplace="' + pl.id + '">Remove from map</button>' : '') + '</div>' : '') +
       w.map(function (t) { return '<div class="note bad">' + esc(t) + '</div>'; }).join('') +
       patchWarnings().map(function (t) { return '<div class="note warn">Patch: ' + esc(t) + '</div>'; }).join('');
   }
@@ -1874,7 +1876,7 @@
       var gear = '<td><select data-k="fixture_type_id"' + ro + '>' + gearOptions(l.fixture_type_id) + '</select></td>';
       var boxc = '<td class="arw"><span class="pdev" style="border-color:' + col + '">' + inp('device', '7.5em', 'D-Rack') + inp('device_in', '3.2em', '#') + '</span></td>';
       var desk = '<td class="arw"><b class="pdesk" style="background:' + col + '">' + inp('desk_ch', '3.6em', 'ch') + '</b></td>';
-      var pin = '<td class="pact"><button type="button" data-pin title="' + (placed ? 'Move its dot on the plot' : 'Put it on the plot') + '">' + (placed ? '📍' : '＋📍') + '</button>' + (ro ? '' : '<button type="button" data-del title="Remove line">✕</button>') + '</td>';
+      var pin = '<td class="pact"><button type="button" data-pin title="' + (placed ? 'Move its dot on the plot' : 'Put it on the plot') + '">' + (placed ? '📍' : '＋📍') + '</button>' + (placed && !ro ? '<button type="button" data-unpin title="Remove from map (keeps the line)">⊘</button>' : '') + (ro ? '' : '<button type="button" data-del title="Remove line">✕</button>') + '</td>';
       html += '<tr data-lid="' + l.id + '" class="' + (PV.sel === l.id ? 'sel ' : '') + (PV.checked[l.id] ? 'done' : '') + '">' + tick +
         (isOut
           ? desk + boxc + '<td class="arw">' + inp('line', '5em', 'C15') + '</td>' + gear + '<td>' + inp('who', '8em', 'who') + '</td><td>' + inp('name', '9em', 'e.g. Drums ears') + '</td>'
@@ -1932,6 +1934,7 @@
       });
       tr.querySelector('[data-tick]').onchange = function () { if (this.checked) PV.checked[l.id] = true; else delete PV.checked[l.id]; tr.classList.toggle('done', this.checked); };
       tr.querySelector('[data-pin]').onclick = function () { PV.arm = l.id; PV.sel = l.id; PV.dots = true; togglePatch(); flash('Tap the top view where ' + (l.name || 'this line') + ' goes.', 'warn'); };
+      var up = tr.querySelector('[data-unpin]'); if (up) up.onclick = function () { unplace(l.id); };
       var del = tr.querySelector('[data-del]'); if (del) del.onclick = function () { if (!confirm('Remove ' + (l.name || 'this line') + '?')) return; S.patch = S.patch.filter(function (x) { return x !== l; }); markDirty(); renderPatch(); };
     });
   }
@@ -1982,6 +1985,18 @@
     if (canEdit) { drag = { name: name, svg: svg, patch: sp.group.map(function (l) { return l.id; }), q0: q, o: sp.group.map(function (l) { return [+l.x, +l.y]; }), moved: false }; svg.setPointerCapture(ev.pointerId); }
     render(); return true;
   }
+  function unplace(id) {   // take a line's dot off the map; the line stays in the patch list
+    var l = S.patch.find(function (x) { return x.id === id; }); if (!l) return;
+    l.x = null; l.y = null; if (PV.sel === id) PV.sel = null; markDirty();
+    if (PV.on) renderPatch(); else render();
+    flash((l.name || 'Line') + ' is off the map. It\'s still in the patch list. Save to keep the change.', 'ok');
+  }
+  $('warnbar').addEventListener('click', function (ev) { var b = ev.target.closest('[data-unplace]'); if (b) unplace(b.getAttribute('data-unplace')); });
+  document.addEventListener('keydown', function (e) {
+    if (!PV.sel || PV.on || S.sel || S.selCable || $('app').hidden || D.me.role === 'viewer' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') { unplace(PV.sel); e.preventDefault(); }
+    else if (e.key === 'Escape') { PV.sel = null; render(); }
+  });
   function patchDragMove(svg, ev) {
     var q = svgPoint(svg, ev), dx = q[0] - drag.q0[0], dy = q[1] - drag.q0[1]; if (!drag.moved && Math.hypot(dx, dy) < 0.04) return;
     drag.patch.forEach(function (id, i) { var l = S.patch.find(function (x) { return x.id === id; }); if (!l) return; l.x = r2(Math.round((drag.o[i][0] + dx) / GRID) * GRID); l.y = r2(Math.round((drag.o[i][1] + dy) / GRID) * GRID); });
