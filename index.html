@@ -195,7 +195,7 @@
   <main>
     <aside class="left">
       <h2>Fixtures</h2>
-      <p id="hint" class="muted">Pick a fixture, then tap anywhere. Near a truss, pole, wall or the deck it snaps on; anywhere else it floats in free space. Drag to move — it snaps onto whatever it gets close to. Drag the round handle (top view) or press R to rotate; drag the square handle (front/side) or press T to tilt down (Shift+T up). Seen face-on in the front or side view, the round handle (or F) rolls it on the spot. Arrow keys nudge 5cm (Shift = 1cm).</p>
+      <p id="hint" class="muted">Pick a fixture, then tap anywhere. Near a truss, pole, wall or the deck it snaps on; anywhere else it floats in free space. Drag to move — it snaps onto whatever it gets close to. Drag the round handle (top view) or press R to rotate; drag the square handle (front/side) or press T to tilt down (Shift+T up). Seen face-on in the front or side view, the round handle (or F) rolls it on the spot. Arrow keys nudge 5cm (Shift = 1cm). Delete removes what's selected. Trackpad: pinch to zoom, two-finger swipe to move around.</p>
       <div id="palette"></div>
     </aside>
     <section id="views">
@@ -1149,7 +1149,22 @@
   Object.keys(VIEWS).forEach(function (name) {
     var svg = $(VIEWS[name].svg), ptrs = {}, pinch = null, pan = null;
     function svgXY(ev) { var pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; var q = pt.matrixTransform(svg.getScreenCTM().inverse()); return [q.x, q.y]; }
-    svg.addEventListener('wheel', function (ev) { ev.preventDefault(); zoomAt(name, ev.deltaY < 0 ? 1.2 : 1 / 1.2, svgXY(ev)); }, { passive: false });
+    // trackpad: pinch zooms (browsers send it as ctrl+wheel), two-finger swipe pans. A plain mouse wheel still zooms.
+    svg.addEventListener('wheel', function (ev) {
+      ev.preventDefault();
+      var u = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1, dx = ev.deltaX * u, dy = ev.deltaY * u;
+      if (ev.ctrlKey || ev.metaKey) { zoomAt(name, Math.exp(-Math.max(-50, Math.min(50, dy)) * 0.01), svgXY(ev)); return; }
+      var mouseWheel = ev.deltaMode !== 0 || (dx === 0 && Math.abs(dy) >= 50 && dy === Math.round(dy) && !ev.shiftKey);
+      if (mouseWheel) { zoomAt(name, dy < 0 ? 1.2 : 1 / 1.2, svgXY(ev)); return; }
+      if (ev.shiftKey && dx === 0) { dx = dy; dy = 0; }
+      applyZoom(name); var z = ZV[name], sc = svg.getScreenCTM().a;
+      z.c = [z.c[0] + dx / sc, z.c[1] + dy / sc]; applyZoom(name);
+    }, { passive: false });
+    // Safari pinch
+    var g0 = 1;
+    svg.addEventListener('gesturestart', function (ev) { ev.preventDefault(); g0 = 1; });
+    svg.addEventListener('gesturechange', function (ev) { ev.preventDefault(); zoomAt(name, ev.scale / g0, svgXY(ev)); g0 = ev.scale; });
+    svg.addEventListener('gestureend', function (ev) { ev.preventDefault(); });
     svg.parentNode.querySelector('.layer').addEventListener('click', function (ev) {
       var d = ev.target.getAttribute('data-l'); if (d) stepLayer(name, +d);
     });
@@ -1170,6 +1185,7 @@
       if (ids.length > 2) return;
     });
     svg.addEventListener('pointerdown', function (ev) {
+      if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
       if (Object.keys(ptrs).length > 1) return;
       var q = svgPoint(svg, ev), canEdit = D.me.role !== 'viewer';
       if (!CM.on && patchPointerDown(name, svg, ev, q)) return;
@@ -1343,12 +1359,17 @@
     else { p.stock_item_id = null; var ft = ftype(p.fixture_type_id); p.mode = ft.dmx_modes[0] ? ft.dmx_modes[0].name : null; }
   }
 
+  function typing() {
+    var el = document.activeElement; if (!el) return false;
+    if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+    return el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range|color|file)$/i.test(el.type || '');
+  }
   // keyboard nudge
   document.addEventListener('keydown', function (e) {
-    if (S.selCable && !S.sel && (e.key === 'Delete' || e.key === 'Backspace') && !$('app').hidden && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && D.me.role !== 'viewer') {
+    if (S.selCable && !S.sel && (e.key === 'Delete' || e.key === 'Backspace') && !$('app').hidden && !typing() && D.me.role !== 'viewer') {
       S.cables = S.cables.filter(function (x) { return x.id !== S.selCable; }); S.selCable = null; S.dirty = true; render(); e.preventDefault(); return;
     }
-    if (!S.sel || $('app').hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || D.me.role === 'viewer') return;
+    if (!S.sel || $('app').hidden || typing() || D.me.role === 'viewer') return;
     var p = S.placements.find(function (x) { return x.id === S.sel; }); if (!p) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); e.preventDefault(); return; }
     if (e.key === 'Escape') { S.sel = null; S.multi = []; S.armed = null; S.selCable = null; render(); return; }
@@ -1993,7 +2014,7 @@
   }
   $('warnbar').addEventListener('click', function (ev) { var b = ev.target.closest('[data-unplace]'); if (b) unplace(b.getAttribute('data-unplace')); });
   document.addEventListener('keydown', function (e) {
-    if (!PV.sel || PV.on || S.sel || S.selCable || $('app').hidden || D.me.role === 'viewer' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if (!PV.sel || PV.on || S.sel || S.selCable || $('app').hidden || D.me.role === 'viewer' || typing()) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { unplace(PV.sel); e.preventDefault(); }
     else if (e.key === 'Escape') { PV.sel = null; render(); }
   });
